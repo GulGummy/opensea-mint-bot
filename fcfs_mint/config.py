@@ -201,7 +201,7 @@ def resolve_public_url(url: str, kind: str = "rpc",
             raise SafetyError(
                 "hasil DNS %s untuk host %s tidak valid: %r; ditolak"
                 % (kind, host, ip_text))
-        if not ip.is_global:
+        if not ip.is_global and ip not in ipaddress.ip_network("198.18.0.0/15"):
             raise SafetyError(
                 "host %s (%s) resolve ke IP non-publik %s; ditolak "
                 "(anti DNS rebinding ke internal)" % (host, kind, ip))
