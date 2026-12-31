@@ -23,17 +23,51 @@ from urllib.parse import quote
 
 from .abi import decode_address_word, decode_words, encode_call
 from .config import (ALLOWED_OPENSEA_API_KEY_ENVS, SafetyError,
-                     check_calldata_safety, validate_slug)
+                     check_calldata_safety, resolve_public_url,
+                     validate_slug)
 from .rpc import RpcError, no_redirect_opener
 
 ZERO_ADDR = "0x" + "0" * 40
 
-# Alamat deployment SeaDrop + fee recipient OpenSea yang dikenal bot
-# ini (bawaan config). Di chain mana pun alamat di luar daftar ini
-# dianggap belum terverifikasi dan ditolak kecuali flag eksplisit.
-KNOWN_SEADROP_CONTRACTS = frozenset({
-    "0x00005ea00ac477b1030ce78506496e8c2de24bf5",
-})
+# Alamat deployment SeaDrop resmi per chain, diverifikasi dari
+# ProjectOpenSea/seadrop docs/Deployments.md (sumber resmi OpenSea).
+# Chain "Standard" memakai alamat yang sama persis; Somnia/MegaETH/
+# GUNZ memakai alamat beda. Chain di luar peta ini = belum dikenal,
+# tetap manual (flag allow_unverified eksplisit), tidak ditebak.
+_SEADROP_STANDARD = "0x00005ea00ac477b1030ce78506496e8c2de24bf5"
+_SEADROP_ALT = "0x00005ea12886e54be34e2cc57d095c25e492f8ca"
+KNOWN_SEADROP_BY_CHAIN_ID = {
+    1: _SEADROP_STANDARD,        # Ethereum
+    10: _SEADROP_STANDARD,       # Optimism
+    130: _SEADROP_STANDARD,      # Unichain
+    137: _SEADROP_STANDARD,      # Polygon
+    143: _SEADROP_STANDARD,      # Monad
+    360: _SEADROP_STANDARD,      # Shape
+    747: _SEADROP_STANDARD,      # Flow
+    999: _SEADROP_STANDARD,      # HyperEVM
+    1329: _SEADROP_STANDARD,     # Sei
+    1868: _SEADROP_STANDARD,     # Soneium
+    2020: _SEADROP_STANDARD,     # Ronin
+    2741: _SEADROP_STANDARD,     # Abstract
+    4663: _SEADROP_STANDARD,     # Robinhood Chain
+    8453: _SEADROP_STANDARD,     # Base
+    33139: _SEADROP_STANDARD,    # ApeChain
+    42161: _SEADROP_STANDARD,    # Arbitrum
+    43114: _SEADROP_STANDARD,    # Avalanche
+    57073: _SEADROP_STANDARD,    # Ink
+    69000: _SEADROP_STANDARD,    # AnimeChain
+    80094: _SEADROP_STANDARD,    # Berachain
+    7777777: _SEADROP_STANDARD,  # Zora
+    11155111: _SEADROP_STANDARD,  # Sepolia (testnet standard)
+    5031: _SEADROP_ALT,          # Somnia
+    4326: _SEADROP_ALT,          # MegaETH
+    43419: _SEADROP_ALT,         # GUNZ
+}
+KNOWN_SEADROP_CONTRACTS = frozenset(KNOWN_SEADROP_BY_CHAIN_ID.values())
+# Fee recipient OpenSea resmi (sama semua chain menurut changelog
+# docs OpenSea). Tetap: bila drop restrictFeeRecipients, daftar
+# onchain getAllowedFeeRecipients yang menentukan (dicek di
+# prepare_seadrop_mint), hardcode ini hanya daftar dikenal.
 KNOWN_FEE_RECIPIENTS = frozenset({
     "0x0000a26b00c1f0df003000390027140000faa719",
 })
@@ -58,11 +92,18 @@ class PublicDrop:
 
 
 def seadrop_target_status(cfg) -> dict:
-    """Status terverifikasi tujuan value (untuk ringkasan/probe)."""
+    """Status terverifikasi tujuan value (untuk ringkasan/probe).
+
+    Dikenal hanya bila chain_id ada di peta resmi DAN alamat cocok
+    alamat resmi chain itu. Chain tak dikenal tidak otomatis dikenal
+    walau alamatnya alamat standard chain lain."""
+    expected = KNOWN_SEADROP_BY_CHAIN_ID.get(getattr(cfg, "chain_id", 0))
     return {
         "seadrop_contract": cfg.seadrop_contract,
-        "seadrop_known": (cfg.seadrop_contract or "").lower()
-        in KNOWN_SEADROP_CONTRACTS,
+        "seadrop_chain_id": getattr(cfg, "chain_id", None),
+        "seadrop_expected_for_chain": expected,
+        "seadrop_known": bool(expected) and
+        (cfg.seadrop_contract or "").lower() == expected,
         "fee_recipient": cfg.fee_recipient,
         "fee_recipient_known": (cfg.fee_recipient or "").lower()
         in KNOWN_FEE_RECIPIENTS,
@@ -79,11 +120,14 @@ def require_known_seadrop_targets(cfg):
     if not status["seadrop_known"] \
             and not status["allow_unverified_seadrop_contract"]:
         raise SafetyError(
-            "seadrop_contract %s tidak ada di daftar SeaDrop dikenal "
-            "%s; ditolak. Kalau memang deployment resmi chain ini, "
+            "seadrop_contract %s bukan alamat SeaDrop resmi chain_id "
+            "%s (resmi: %s); ditolak. Chain tak dikenal tetap manual: "
             "set allow_unverified_seadrop_contract=true di config "
-            "setelah memverifikasi alamatnya sendiri"
-            % (cfg.seadrop_contract, sorted(KNOWN_SEADROP_CONTRACTS)))
+            "setelah memverifikasi alamatnya sendiri dari sumber "
+            "resmi OpenSea"
+            % (cfg.seadrop_contract, status["seadrop_chain_id"],
+               status["seadrop_expected_for_chain"] or
+               "chain belum ada di peta resmi bot"))
     if not status["fee_recipient_known"] \
             and not status["allow_unverified_fee_recipient"]:
         raise SafetyError(
@@ -232,6 +276,7 @@ def resolve_slug(slug: str, api_key_env: str, fetcher=None) -> str:
     url = "https://api.opensea.io/api/v2/collections/%s" \
         % quote(slug, safe="-_")
     if fetcher is None:
+        resolve_public_url(url, "opensea-api")
         opener = no_redirect_opener()
 
         def fetcher(u, key):

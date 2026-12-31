@@ -13,7 +13,8 @@ import json
 import os
 import urllib.request
 
-from .config import ALLOWED_WEBHOOK_URL_ENVS, SafetyError, validate_url
+from .config import (ALLOWED_WEBHOOK_URL_ENVS, SafetyError,
+                     resolve_public_url, validate_url)
 from .rpc import no_redirect_opener
 
 
@@ -68,6 +69,10 @@ def send_webhook(url: str, payload: dict, poster=None, timeout=10.0,
         return False
     body = json.dumps(payload).encode()
     if poster is None:
+        try:
+            resolve_public_url(url, "webhook", allow_local=allow_local)
+        except Exception:
+            return False
         opener = no_redirect_opener()
 
         def poster(u, b):

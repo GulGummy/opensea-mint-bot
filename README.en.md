@@ -70,6 +70,15 @@ change dependencies without reviewing the lockfile diff.
 - Simulation must pass before broadcast. SeaDrop mode only uses the
   official public `mintPublic` path; allowlist/signed-only drops are
   detected and the bot stops — it never tries to bypass them.
+- Known SeaDrop addresses are verified per chain from official
+  OpenSea sources (`ProjectOpenSea/seadrop` `docs/Deployments.md`):
+  Standard chains share `0x00005EA00Ac477B1030CE78506496e8C2dE24bf5`,
+  Somnia/MegaETH/GUNZ differ. Chains outside the bot's official map
+  are refused by default and stay manual via the explicit
+  `allow_unverified_seadrop_contract` flag after your own check.
+- RPC/webhook/API hostnames are resolved before fetching and refused
+  if they resolve to private/internal/metadata IPs (anti DNS
+  rebinding); redirects are never followed.
 - Signer state files (WalletConnect session, policy, approvals,
   allowed origins, API key) are secrets on par with a key: keep them
   outside the repo with tight permissions, never commit or share them.

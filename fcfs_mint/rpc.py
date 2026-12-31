@@ -6,10 +6,11 @@ diikuti, supaya RPC tidak bisa mengalihkan request ke host internal.
 """
 import http.client
 import json
+import time
 import urllib.error
 import urllib.request
 
-from .config import validate_url
+from .config import SafetyError, resolve_public_url, validate_url
 
 MAX_RPC_RESPONSE_BYTES = 5 * 1024 * 1024
 
@@ -32,13 +33,34 @@ class RpcError(Exception):
 
 
 class RpcClient:
-    def __init__(self, url: str, timeout: float = 15.0):
+    # Cek DNS anti-rebinding dilakukan saat client dibuat (fase
+    # persiapan, bukan detik mint) dan diulang bila cache > 120 detik.
+    DNS_CACHE_SECONDS = 120.0
+
+    def __init__(self, url: str, timeout: float = 15.0, resolver=None):
         self.url = validate_url(url, "rpc")
         self.timeout = timeout
         self._id = 0
         self._opener = no_redirect_opener()
+        self._resolver = resolver
+        try:
+            resolve_public_url(self.url, "rpc", resolver=resolver)
+        except SafetyError as err:
+            raise RpcError(str(err)) from err
+        self._dns_checked_at = time.monotonic()
+
+    def _refresh_dns_if_stale(self):
+        if time.monotonic() - self._dns_checked_at \
+                <= self.DNS_CACHE_SECONDS:
+            return
+        try:
+            resolve_public_url(self.url, "rpc", resolver=self._resolver)
+        except SafetyError as err:
+            raise RpcError(str(err)) from err
+        self._dns_checked_at = time.monotonic()
 
     def call(self, method: str, params=None):
+        self._refresh_dns_if_stale()
         self._id += 1
         body = json.dumps({"jsonrpc": "2.0", "id": self._id,
                            "method": method, "params": params or []}).encode()

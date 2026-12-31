@@ -15,6 +15,7 @@ import ipaddress
 import json
 import os
 import re
+import socket
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from urllib.parse import urlsplit
@@ -159,6 +160,58 @@ def validate_url(url: str, kind: str = "rpc", allow_local: bool = False) -> str:
             "URL %s ke host internal/private/metadata ditolak: %s"
             % (kind, host))
     return url
+
+
+def resolve_public_url(url: str, kind: str = "rpc",
+                       allow_local: bool = False, resolver=None) -> list:
+    """Cek DNS sebelum fetch: hostname publik yang resolve ke IP
+    private/loopback/link-local/metadata ditolak (anti DNS rebinding).
+
+    Semua hasil resolusi wajib IP global; satu saja internal = tolak
+    seluruhnya. DNS gagal/kosong = tolak (fail closed), bukan lanjut.
+    Host localhost eksplisit yang memang diizinkan validate_url
+    dilewati. Return daftar IP hasil resolusi (kosong untuk lokal).
+
+    Catatan jujur: ini cek sebelum fetch; jendela TOCTOU sangat kecil
+    antara cek dan koneksi urllib tetap ada, tapi hostname yang
+    memang menunjuk internal selalu tertangkap di sini.
+    """
+    validate_url(url, kind, allow_local=allow_local)
+    parts = urlsplit(url.strip())
+    host = (parts.hostname or "").lower()
+    if host in _LOCAL_HOSTS:
+        return []
+    port = parts.port or (443 if parts.scheme == "https" else 80)
+    resolve = resolver or socket.getaddrinfo
+    try:
+        infos = resolve(host, port, proto=socket.IPPROTO_TCP)
+    except Exception as err:
+        raise SafetyError(
+            "resolusi DNS %s untuk host %s gagal (%s); ditolak "
+            "(fail closed)" % (kind, host, err)) from err
+    ips = []
+    for info in infos or []:
+        sockaddr = info[4] if len(info) > 4 else None
+        if not sockaddr:
+            continue
+        ip_text = str(sockaddr[0]).split("%")[0]
+        try:
+            ip = ipaddress.ip_address(ip_text)
+        except ValueError:
+            raise SafetyError(
+                "hasil DNS %s untuk host %s tidak valid: %r; ditolak"
+                % (kind, host, ip_text))
+        if not ip.is_global:
+            raise SafetyError(
+                "host %s (%s) resolve ke IP non-publik %s; ditolak "
+                "(anti DNS rebinding ke internal)" % (host, kind, ip))
+        if ip_text not in ips:
+            ips.append(ip_text)
+    if not ips:
+        raise SafetyError(
+            "resolusi DNS %s untuk host %s kosong; ditolak "
+            "(fail closed)" % (kind, host))
+    return ips
 
 
 @dataclass

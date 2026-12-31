@@ -40,7 +40,7 @@ from urllib.parse import quote
 
 from . import schedule as schedule_mod
 from .abi import decode_address_word, decode_words, encode_call
-from .config import Config, SafetyError, validate_slug
+from .config import Config, SafetyError, resolve_public_url, validate_slug
 from .keccak import keccak256
 from .keys import load_private_key, read_secret_file
 from .quick import CHAINS, parse_opensea_link, resolve_chain
@@ -103,6 +103,7 @@ class OpenSeaClient:
         self._fetcher = fetcher or self._http
 
     def _http(self, method, url, headers, body):
+        resolve_public_url(url, "opensea-api")
         data = json.dumps(body).encode() if body is not None else None
         req = urllib.request.Request(url, data=data, method=method,
                                      headers=headers)

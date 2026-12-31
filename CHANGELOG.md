@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.3.0 — 2027-01-01
+
+- Anti DNS rebinding: hostname RPC/webhook/API OpenSea di-resolve
+  sebelum fetch; hasil resolve ke IP private/internal/metadata
+  ditolak, DNS gagal/kosong fail closed, redirect tetap tidak
+  diikuti. Cek RPC dilakukan saat client dibuat (fase persiapan)
+  dengan cache 120 detik agar detik mint tidak lambat.
+- SeaDrop dikenal sadar chain: peta alamat resmi per chain_id dari
+  `ProjectOpenSea/seadrop` `docs/Deployments.md` (chain Standard
+  alamat sama, Somnia/MegaETH/GUNZ beda). Chain di luar peta tetap
+  manual lewat flag eksplisit.
+- Panduan setup agen AI wajib tanya pemilik cap total per transaksi
+  (mint + gas), jumlah mint, dan chain sebelum auto aktif; tanpa
+  asumsi cap bawaan.
+- Signer lengkap (validate/contract-check), dependency dipin
+  lockfile, auto-policy default mati dan isi transaksi dibedah,
+  auto-approve SIWE dihapus.
+
 ## 1.2.0 — 2027-01-01
 
 - Perbaikan keamanan dokumentasi: README (Indonesia + Inggris) ditulis

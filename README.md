@@ -74,6 +74,16 @@ menambah/mengubah dependency tanpa meninjau perubahan lockfile-nya.
 - Mode SeaDrop hanya memakai jalur publik resmi `mintPublic`. Kalau
   koleksi hanya allowlist / signed mint, bot berhenti dengan penjelasan
   — tidak mengakali apa pun.
+- Alamat SeaDrop dikenal diverifikasi per chain dari sumber resmi
+  OpenSea (`ProjectOpenSea/seadrop` `docs/Deployments.md`): chain
+  Standard (Ethereum, Base, Polygon, Arbitrum, Optimism, Ink, Zora,
+  dll) memakai `0x00005EA00Ac477B1030CE78506496e8C2dE24bf5`,
+  Somnia/MegaETH/GUNZ memakai alamat beda. Chain di luar peta resmi
+  bot ditolak secara bawaan dan tetap manual lewat flag
+  `allow_unverified_seadrop_contract` sesudah verifikasi sendiri.
+- RPC/webhook/API: hostname publik di-resolve sebelum fetch dan
+  ditolak bila resolve ke IP private/internal/metadata (anti DNS
+  rebinding); redirect tidak diikuti.
 - File state signer (sesi WalletConnect, policy, approval, daftar
   origin, API key) adalah rahasia setara key: simpan di luar repo,
   izin ketat, jangan di-commit, jangan di-share. `.gitignore` repo ini

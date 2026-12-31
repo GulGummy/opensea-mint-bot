@@ -5,8 +5,8 @@ import unittest
 
 from fcfs_mint.abi import encode_call, selector
 from fcfs_mint.config import (Config, ConfigError, SafetyError,
-                              check_calldata_safety, validate_slug,
-                              validate_url)
+                              check_calldata_safety, resolve_public_url,
+                              validate_slug, validate_url)
 
 NFT = "0x" + "11" * 20
 
@@ -34,6 +34,41 @@ class SecurityRegression(unittest.TestCase):
         self.assertEqual(validate_url("http://127.0.0.1:8545", "rpc"),
                          "http://127.0.0.1:8545")
 
+    def test_dns_rebinding_rejected(self):
+        def resolver(ip):
+            return lambda host, port, proto=0: [
+                (2, 1, 6, "", (ip, port))]
+        # Hostname publik yang resolve ke internal = tolak.
+        for ip in ("127.0.0.1", "10.0.0.5", "192.168.1.1",
+                   "169.254.169.254", "::1", "fd00::1"):
+            with self.assertRaises(SafetyError, msg=ip):
+                resolve_public_url("https://rpc.example", "rpc",
+                                   resolver=resolver(ip))
+        # Campuran publik + internal = tolak seluruhnya.
+        def mixed(host, port, proto=0):
+            return [(2, 1, 6, "", ("8.8.8.8", port)),
+                    (2, 1, 6, "", ("127.0.0.1", port))]
+        with self.assertRaises(SafetyError):
+            resolve_public_url("https://rpc.example", "rpc",
+                               resolver=mixed)
+        # Publik murni lolos; DNS gagal/kosong fail closed.
+        self.assertEqual(
+            resolve_public_url("https://rpc.example", "rpc",
+                               resolver=resolver("8.8.8.8")),
+            ["8.8.8.8"])
+        with self.assertRaises(SafetyError):
+            resolve_public_url("https://rpc.example", "rpc",
+                               resolver=lambda *a, **k: [])
+        def boom(*a, **k):
+            raise OSError("nxdomain")
+        with self.assertRaises(SafetyError):
+            resolve_public_url("https://rpc.example", "rpc",
+                               resolver=boom)
+        # Localhost eksplisit RPC tetap boleh tanpa resolusi.
+        self.assertEqual(
+            resolve_public_url("http://127.0.0.1:8545", "rpc",
+                               resolver=boom), [])
+
     def test_slug_traversal_rejected(self):
         with self.assertRaises(SafetyError):
             validate_slug("../etc")
@@ -48,6 +83,27 @@ class SecurityRegression(unittest.TestCase):
             + b"\x00" * (-len(inner) % 32)
         with self.assertRaises(SafetyError):
             check_calldata_safety(outer, 0, 10 ** 16)
+
+    def test_seadrop_known_per_chain(self):
+        from fcfs_mint.seadrop import (KNOWN_SEADROP_BY_CHAIN_ID,
+                                       require_known_seadrop_targets,
+                                       seadrop_target_status)
+        std = "0x00005EA00Ac477B1030CE78506496e8c2dE24bf5"
+        for chain_id in (1, 8453, 137, 42161, 10, 57073, 7777777):
+            self.assertEqual(KNOWN_SEADROP_BY_CHAIN_ID[chain_id],
+                             std.lower(), chain_id)
+        ok = cfg(mode="seadrop", chain_id=8453)
+        self.assertTrue(seadrop_target_status(ok)["seadrop_known"])
+        require_known_seadrop_targets(ok)
+        # Chain tak dikenal (Blast) tidak otomatis dikenal.
+        unknown = cfg(mode="seadrop", chain_id=81457)
+        self.assertFalse(seadrop_target_status(unknown)["seadrop_known"])
+        with self.assertRaises(SafetyError):
+            require_known_seadrop_targets(unknown)
+        # Alamat standard di chain alt (Somnia) ditolak.
+        wrong = cfg(mode="seadrop", chain_id=5031)
+        with self.assertRaises(SafetyError):
+            require_known_seadrop_targets(wrong)
 
     def test_example_configs_have_fee_caps(self):
         root = os.path.join(os.path.dirname(__file__), "..")
