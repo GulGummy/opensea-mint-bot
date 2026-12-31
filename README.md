@@ -274,3 +274,12 @@ transaksi/listing sungguhan, dan tanda tangan dry-run tidak dicetak.
 3. Buka Settings -> Developer, klik Get Access, isi nama organisasi, website/GitHub, kategori penggunaan, submit.
 4. Buat API key, simpan aman di file izin 600 di luar repo. Key cuma tampil sekali.
 5. API key dipakai mode hide buat baca link slug tanpa browser. Key tidak ikut di-share ke repo.
+
+## Panduan daftar akun OpenSea pakai wallet agent
+
+1. Siapkan wallet agent dan signer WalletConnect-nya jalan.
+2. Buka opensea.io, klik Sign in, pilih WalletConnect, QR muncul.
+3. QR/URI ditangkap signer, pairing disetujui, signer tanda tangan login.
+4. Wallet yang belum punya akun akan diminta buat username, centang Terms/Privacy, klik Continue.
+5. Akun jadi terikat ke wallet agent. Isi email di profil buat verifikasi dan API key.
+6. Jangan logout, sesi persisten signer bikin login berikutnya cepat.
