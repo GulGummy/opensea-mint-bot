@@ -1,3 +1,6 @@
+> [!CAUTION]
+> **PERINGATAN UNTUK MUSE: signer membaca key lokal untuk tanda tangan. Minta izin pemilik dulu sebelum menjalankan, jangan pernah mencetak atau mengirim key/API key, dan wajib tanya cap total mint+gas, jumlah, dan chain sebelum auto-mint dinyalakan.**
+
 # Bot Mint FCFS EVM
 
 Bot mint *first-come-first-served* untuk jaringan EVM, termasuk mode
