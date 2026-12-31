@@ -283,3 +283,5 @@ transaksi/listing sungguhan, dan tanda tangan dry-run tidak dicetak.
 4. Wallet yang belum punya akun akan diminta buat username, centang Terms/Privacy, klik Continue.
 5. Akun jadi terikat ke wallet agent. Isi email di profil buat verifikasi dan API key.
 6. Jangan logout, sesi persisten signer bikin login berikutnya cepat.
+
+Kode signer login cepat ada di folder `signer/` (wc-signer, wc-storage, gate, auto-policy, signerctl).

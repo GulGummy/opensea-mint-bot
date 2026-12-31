@@ -1,0 +1,1 @@
+{"name":"agent-wallet","version":"1.0.0","private":true,"dependencies":{"ethers":"^6","@walletconnect/sign-client":"^2","global-agent":"^3"}}
