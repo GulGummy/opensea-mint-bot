@@ -1,0 +1,197 @@
+"""Alur utama: simulasi wajib -> pre-sign -> tunggu jam buka -> broadcast
+-> pantau receipt -> speed-up kalau pending -> berhenti kalau revert."""
+import time
+
+from .config import build_generic_calldata
+from .gas import GasError, estimate_fees
+from .notify import notify_result
+from .rpc import RpcError, hex_to_int
+from .seadrop import prepare_seadrop_mint
+from .secp256k1 import private_to_address
+from .tx import sign_eip1559, tx_hash
+
+
+class MintError(Exception):
+    pass
+
+
+def decode_revert(err: RpcError) -> str:
+    data = err.data
+    if isinstance(data, dict):
+        data = data.get("data") or data.get("result")
+    if isinstance(data, str) and data.startswith("0x08c379a0"):
+        raw = bytes.fromhex(data[10:])
+        if len(raw) >= 64:
+            length = int.from_bytes(raw[32:64], "big")
+            return raw[64:64 + length].decode("utf-8", "replace")
+    return str(err)
+
+
+class MintBot:
+    def __init__(self, cfg, rpc, private_key: int, log=print,
+                 now=time.time, sleep=time.sleep, fetcher=None,
+                 poster=None, label=""):
+        self.cfg = cfg
+        self.rpc = rpc
+        self.key = private_key
+        self.sender = private_to_address(private_key)
+        self.log = log
+        self.now = now
+        self.sleep = sleep
+        self.fetcher = fetcher
+        self.poster = poster
+        self.label = label
+        self._last_fees = None
+
+    # --- persiapan -----------------------------------------------------
+    def prepare(self):
+        cfg = self.cfg
+        if cfg.mode == "seadrop":
+            to, data, value, open_ts, _drop = prepare_seadrop_mint(
+                cfg, self.rpc, self.sender, log=self.log,
+                fetcher=self.fetcher)
+            return to, data, value, open_ts
+        data = build_generic_calldata(cfg)
+        return cfg.contract, data, cfg.value_wei, cfg.open_timestamp
+
+    def simulate(self, to, data, value):
+        """eth_call wajib. Revert di sini = berhenti sebelum kirim apa pun.
+
+        Catatan jujur: sebelum jam buka, simulasi mint yang belum dibuka
+        memang bisa revert (mis. "not started"). Itu dilaporkan apa adanya;
+        pakai --skip-simulation-before-open hanya kalau sadar risikonya.
+        """
+        tx = {"from": self.sender, "to": to, "data": "0x" + data.hex(),
+              "value": hex(value)}
+        try:
+            self.rpc.call("eth_call", [tx, "latest"])
+        except RpcError as err:
+            raise MintError("simulasi revert: %s" % decode_revert(err)) from err
+        self.log("simulasi eth_call OK")
+
+    def estimate_gas(self, to, data, value) -> int:
+        if self.cfg.gas_limit:
+            return self.cfg.gas_limit
+        tx = {"from": self.sender, "to": to, "data": "0x" + data.hex(),
+              "value": hex(value)}
+        try:
+            est = hex_to_int(self.rpc.call("eth_estimateGas", [tx]))
+        except RpcError as err:
+            raise MintError("estimasi gas gagal: %s"
+                            % decode_revert(err)) from err
+        return int(est * 1.2) + 5000  # margin 20% + buffer
+
+    def fees(self, bump: float = 1.0):
+        """Fee otomatis (feeHistory/baseFee/gasPrice) dengan cap keras."""
+        try:
+            fees = estimate_fees(
+                self.rpc, self.cfg, bump=bump,
+                previous=self._last_fees if bump > 1.0 else None)
+        except GasError as err:
+            raise MintError(str(err)) from err
+        self._last_fees = fees
+        return fees
+
+    def sign(self, to, data, value, nonce, gas_limit, bump=1.0) -> bytes:
+        priority, max_fee = self.fees(bump)
+        return sign_eip1559(self.key, self.cfg.chain_id, nonce, priority,
+                            max_fee, gas_limit, to, value, data)
+
+    # --- eksekusi ------------------------------------------------------
+    def run(self, dry_run=False, skip_simulation_before_open=False):
+        cfg = self.cfg
+        chain = hex_to_int(self.rpc.call("eth_chainId", []))
+        if chain != cfg.chain_id:
+            raise MintError("chain_id RPC %d != config %d; berhenti"
+                            % (chain, cfg.chain_id))
+        to, data, value, open_ts = self.prepare()
+        self.log("pengirim %s -> %s value %d wei" % (self.sender, to, value))
+
+        before_open = open_ts is not None and self.now() < open_ts
+        if before_open and skip_simulation_before_open:
+            self.log("simulasi dilewati sebelum jam buka (pilihan pengguna); "
+                     "tetap simulasi ulang tepat sebelum broadcast")
+        else:
+            self.simulate(to, data, value)
+        gas_limit = self.estimate_gas(to, data, value) \
+            if not (before_open and skip_simulation_before_open) \
+            else (cfg.gas_limit or 300000)
+        if dry_run:
+            self.log("dry-run selesai: tidak ada transaksi dikirim")
+            result = {"status": "dry-run", "wallet": self.sender,
+                      "to": to, "value_wei": value,
+                      "quantity": cfg.quantity, "gas_limit": gas_limit}
+            if self.label:
+                result["label"] = self.label
+            notify_result(cfg, result, log=self.log, poster=self.poster)
+            return result
+
+        nonce = hex_to_int(self.rpc.call(
+            "eth_getTransactionCount", [self.sender, "pending"]))
+        raw = self.sign(to, data, value, nonce, gas_limit)
+        self.log("tx sudah ditandatangani (nonce %d), menunggu jam buka"
+                 % nonce)
+
+        if open_ts is not None:
+            while self.now() < open_ts:
+                remaining = open_ts - self.now()
+                self.sleep(min(cfg.poll_interval_seconds, max(remaining, 0)))
+        if before_open and skip_simulation_before_open:
+            self.simulate(to, data, value)
+
+        return self._broadcast_and_watch(raw, to, data, value, nonce,
+                                         gas_limit)
+
+    def _broadcast_and_watch(self, raw, to, data, value, nonce, gas_limit):
+        cfg = self.cfg
+        bump = 1.0
+        attempts = 0
+        current_hash = self._send(raw)
+        self.log("broadcast: %s" % current_hash)
+        deadline = self.now() + cfg.receipt_timeout_seconds
+        pending_since = self.now()
+        while self.now() < deadline:
+            receipt = self.rpc.call("eth_getTransactionReceipt",
+                                    [current_hash])
+            if receipt:
+                status = hex_to_int(receipt.get("status"))
+                if status == 1:
+                    self.log("mint berhasil, tx %s block %s"
+                             % (current_hash,
+                                hex_to_int(receipt.get("blockNumber"))))
+                    result = {"status": "success", "wallet": self.sender,
+                              "to": to, "value_wei": value,
+                              "quantity": cfg.quantity,
+                              "tx_hash": current_hash,
+                              "block": hex_to_int(
+                                  receipt.get("blockNumber"))}
+                    if self.label:
+                        result["label"] = self.label
+                    notify_result(cfg, result, log=self.log,
+                                  poster=self.poster)
+                    return result
+                raise MintError(
+                    "transaksi revert di chain (tx %s); berhenti, tidak "
+                    "retry membabi buta" % current_hash)
+            if (self.now() - pending_since >= cfg.pending_timeout_seconds
+                    and attempts < cfg.max_retries):
+                attempts += 1
+                bump *= 1.25  # syarat replacement umumnya >= +10-12.5%
+                raw = self.sign(to, data, value, nonce, gas_limit, bump)
+                current_hash = self._send(raw)
+                pending_since = self.now()
+                self.log("pending terlalu lama, speed-up #%d: %s"
+                         % (attempts, current_hash))
+            self.sleep(cfg.poll_interval_seconds)
+        raise MintError("receipt tidak muncul sampai timeout; cek manual "
+                        "tx %s" % current_hash)
+
+    def _send(self, raw: bytes) -> str:
+        try:
+            return self.rpc.call("eth_sendRawTransaction",
+                                 ["0x" + raw.hex()])
+        except RpcError as err:
+            msg = str(err).lower()
+            if "already known" in msg:
+                return tx_hash(raw)
+            raise MintError("broadcast gagal: %s" % err) from err

@@ -1,0 +1,16 @@
+{
+  "rpc_url": "https://rpc.contoh-jaringan.example",
+  "chain_id": 1,
+  "mode": "seadrop",
+  "max_value_wei": 50000000000000000,
+  "max_fee_per_gas_wei": 50000000000,
+  "quantity": 1,
+  "key_files": ["~/.fcfs-key-1", "~/.fcfs-key-2"],
+  "watchlist": [
+    {"contract": "0x0000000000000000000000000000000000000000", "label": "contoh-drop"},
+    {"collection_slug": "contoh-koleksi", "label": "contoh-slug-butuh-api-key"}
+  ],
+  "watch_interval_seconds": 60,
+  "watch_auto_mint": false,
+  "watch_max_rounds": 0
+}

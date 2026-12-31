@@ -1,0 +1,38 @@
+# Changelog
+
+## Unreleased
+
+- Mode hide OpenSea (`fcfs_mint/hide.py`): slug -> kontrak+chain+fee
+  via API v2 (key dari env/file 600), probe drop, mint terjadwal dari
+  slug, listing Seaport 1.6 via API (order EIP-712, tanda tangan lokal,
+  POST listing). Default dry-run; broadcast/post butuh flag + `--yes`.
+
+## 1.1.0
+
+- Koreksi penting dari uji chain asli: alamat SeaDrop v1 resmi adalah
+  `0x00005EA00Ac477B1030CE78506496e8C2dE24bf5` dan fungsi mint publiknya
+  `mintPublic(...)`. Versi 1.0.0 keliru memakai alamat Seaport 1.5 dan
+  nama fungsi yang salah; keduanya diperbaiki.
+
+- Gas otomatis: estimasi fee dari `eth_feeHistory` (persentil reward
+  bisa diatur), fallback base fee + `eth_maxPriorityFeePerGas`, lalu
+  `eth_gasPrice`. `max_fee_per_gas_wei` adalah cap keras yang tidak
+  pernah dilewati, termasuk saat speed-up.
+- Multi-wallet: `key_files` di config atau `--key-file` diulang; tiap
+  wallet mint paralel dengan quantity dan batas per wallet masing-masing,
+  hasil dilaporkan per wallet.
+- Watcher (`--watch`): pantau `watchlist` kontrak/slug, deteksi drop
+  publik baru/berubah, susun rencana mint. Mint otomatis hanya kalau
+  `watch_auto_mint=true` secara eksplisit.
+- Notifikasi: ringkasan hasil terstruktur ke log + webhook POST JSON
+  generik (`FCFS_WEBHOOK_URL` / `webhook_url`).
+- Mode `--probe` read-only untuk membaca public drop SeaDrop tanpa key.
+- Slug OpenSea: dokumentasi jujur soal API key wajib; fallback alamat
+  kontrak dipermulus (alamat/URL koleksi bisa ditempel langsung).
+- CI GitHub Actions, `VERSION`, README Inggris (`README.en.md`).
+
+## 1.0.0
+
+- Rilis awal: bot mint FCFS EVM generik + mode OpenSea SeaDrop publik,
+  simulasi wajib, cek calldata berbahaya, cap value, pre-sign,
+  broadcast jam buka, speed-up pending. Python stdlib saja.
