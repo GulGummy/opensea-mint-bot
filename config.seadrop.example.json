@@ -1,1 +1,25 @@
-{"chain_id":1,"collection_slug":"","contract":"0x0000000000000000000000000000000000000000","gas_limit":0,"max_fee_per_gas_wei":0,"max_priority_fee_wei":0,"max_retries":3,"max_value_wei":50000000000000000,"mode":"seadrop","open_time":"","pending_timeout_seconds":20,"poll_interval_seconds":0.5,"quantity":1,"receipt_timeout_seconds":300,"rpc_url":"https://rpc.contoh-jaringan.example"}
+{
+  "rpc_url": "https://rpc.contoh-jaringan.example",
+  "chain_id": 1,
+  "mode": "seadrop",
+  "contract": "0x0000000000000000000000000000000000000000",
+  "collection_slug": "",
+  "seadrop_contract": "0x00005EA00Ac477B1030CE78506496e8C2dE24bf5",
+  "fee_recipient": "0x0000a26b00c1F0DF003000390027140000fAa719",
+  "allow_unverified_seadrop_contract": false,
+  "allow_unverified_fee_recipient": false,
+  "quantity": 1,
+  "max_value_wei": 50000000000000000,
+  "gas_limit": 0,
+  "max_fee_per_gas_wei": 50000000000,
+  "max_total_fee_wei": 20000000000000000,
+  "max_priority_fee_wei": 0,
+  "open_time": "",
+  "poll_interval_seconds": 0.5,
+  "max_retries": 3,
+  "pending_timeout_seconds": 20,
+  "receipt_timeout_seconds": 300,
+  "opensea_api_key_env": "OPENSEA_API_KEY",
+  "webhook_url_env": "FCFS_WEBHOOK_URL",
+  "allow_local_webhook": false
+}

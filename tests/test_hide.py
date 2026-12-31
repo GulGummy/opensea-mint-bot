@@ -45,6 +45,8 @@ class MockRpc:
         data = params[0]["data"]
         if data.startswith("0x" + selector("ownerOf(uint256)").hex()):
             return "0x" + "0" * 24 + OFFERER[2:]
+        if data.startswith("0x" + selector("isApprovedForAll(address,address)").hex()):
+            return "0x" + (1).to_bytes(32, "big").hex()
         if data.startswith("0x" + selector("getCounter(address)").hex()):
             return "0x" + (3).to_bytes(32, "big").hex()
         raise AssertionError(data)

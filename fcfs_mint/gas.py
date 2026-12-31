@@ -5,18 +5,45 @@ Urutan sumber estimasi:
 2. baseFeePerGas blok terakhir + eth_maxPriorityFeePerGas
 3. eth_gasPrice (chain lama / RPC terbatas) sebagai maxFee sekaligus
 
-Cap: max_fee_per_gas_wei di config adalah batas keras. Fee hasil
-estimasi tidak pernah melewatinya; kalau base fee jaringan saja sudah
-di atas cap, bot berhenti daripada membayar di luar batas pengguna.
-Speed-up (bump) juga tidak melewati cap, dan kalau cap membuat
-replacement tidak cukup naik (>= +12,5% dari fee sebelumnya, syarat
-umum node), bot berhenti dengan penjelasan.
+Cap: max_fee_per_gas_wei di config adalah batas keras per gas, dan
+max_total_fee_wei adalah batas keras TOTAL fee
+(gas_limit * maxFeePerGas), wajib > 0 untuk broadcast. Fee hasil
+estimasi tidak pernah melewati cap per-gas; kalau base fee jaringan
+saja sudah di atas cap, bot berhenti. RPC yang berbohong dengan fee
+atau estimasi gas raksasa tertangkap cap total sebelum sign
+(check_total_fee_cap dipanggil bot tepat sebelum menandatangani,
+termasuk speed-up). Speed-up (bump) juga tidak melewati cap.
 """
 from .rpc import RpcError, hex_to_int
 
 
 class GasError(ValueError):
     pass
+
+
+def check_total_fee_cap(cfg, gas_limit: int, max_fee_per_gas: int) -> int:
+    """Tegakkan cap total fee sebelum sign. Return total fee terburuk.
+
+    gas_limit * maxFeePerGas wajib <= max_total_fee_wei, dan cap wajib
+    > 0. Ini yang menolak RPC berbohong fee/gas raksasa walau cap
+    per-gas kosong."""
+    cap = getattr(cfg, "max_total_fee_wei", 0)
+    if not cap or cap <= 0:
+        raise GasError(
+            "max_total_fee_wei wajib > 0 untuk broadcast (cap total "
+            "fee); isi di config, mis. 10000000000000000 (0,01 ETH)")
+    if gas_limit <= 0:
+        raise GasError("gas_limit tidak valid (%d); berhenti" % gas_limit)
+    if max_fee_per_gas <= 0:
+        raise GasError(
+            "maxFeePerGas tidak valid (%d wei); berhenti" % max_fee_per_gas)
+    total = gas_limit * max_fee_per_gas
+    if total > cap:
+        raise GasError(
+            "total fee terburuk gas_limit %d * maxFeePerGas %d wei = "
+            "%d wei melebihi cap max_total_fee_wei %d wei; ditolak "
+            "sebelum sign" % (gas_limit, max_fee_per_gas, total, cap))
+    return total
 
 
 def _fee_history_estimate(rpc, percentile):

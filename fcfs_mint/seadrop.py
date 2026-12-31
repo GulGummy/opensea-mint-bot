@@ -3,18 +3,40 @@
 SeaDrop adalah kontrak mint publik OpenSea. Bot ini hanya memakai jalur
 publik resmi (mintPublic). Kalau koleksi hanya allowlist / signed mint,
 bot berhenti dengan penjelasan dan tidak mencoba mengakali apa pun.
+
+Keamanan tujuan value: kontrak SeaDrop dan fee recipient wajib cocok
+daftar dikenal di bawah ini; alamat lain ditolak secara bawaan dan
+hanya boleh bila pengguna menyalakan flag allow_unverified_* eksplisit
+di config (dan alamatnya tampil di ringkasan konfirmasi). Kontrak NFT
+dan SeaDrop wajib punya code (eth_getCode), drop wajib belum berakhir,
+dan jumlah yang sudah dimint wallet dicek via getMintStats bila
+kontrak menjawab — kalau tidak bisa dicek, itu dinyatakan di log
+ringkasan, bukan diam-diam dianggap aman.
 """
 import json
 import os
 import re
+import time
 import urllib.request
 from dataclasses import dataclass
+from urllib.parse import quote
 
 from .abi import decode_address_word, decode_words, encode_call
-from .config import SafetyError, check_calldata_safety
-from .rpc import RpcError
+from .config import (ALLOWED_OPENSEA_API_KEY_ENVS, SafetyError,
+                     check_calldata_safety, validate_slug)
+from .rpc import RpcError, no_redirect_opener
 
 ZERO_ADDR = "0x" + "0" * 40
+
+# Alamat deployment SeaDrop + fee recipient OpenSea yang dikenal bot
+# ini (bawaan config). Di chain mana pun alamat di luar daftar ini
+# dianggap belum terverifikasi dan ditolak kecuali flag eksplisit.
+KNOWN_SEADROP_CONTRACTS = frozenset({
+    "0x00005ea00ac477b1030ce78506496e8c2de24bf5",
+})
+KNOWN_FEE_RECIPIENTS = frozenset({
+    "0x0000a26b00c1f0df003000390027140000faa719",
+})
 
 
 class SeaDropError(ValueError):
@@ -35,6 +57,44 @@ class PublicDrop:
         return self.start_time > 0 and self.end_time > self.start_time
 
 
+def seadrop_target_status(cfg) -> dict:
+    """Status terverifikasi tujuan value (untuk ringkasan/probe)."""
+    return {
+        "seadrop_contract": cfg.seadrop_contract,
+        "seadrop_known": (cfg.seadrop_contract or "").lower()
+        in KNOWN_SEADROP_CONTRACTS,
+        "fee_recipient": cfg.fee_recipient,
+        "fee_recipient_known": (cfg.fee_recipient or "").lower()
+        in KNOWN_FEE_RECIPIENTS,
+        "allow_unverified_seadrop_contract": bool(
+            getattr(cfg, "allow_unverified_seadrop_contract", False)),
+        "allow_unverified_fee_recipient": bool(
+            getattr(cfg, "allow_unverified_fee_recipient", False)),
+    }
+
+
+def require_known_seadrop_targets(cfg):
+    """Tolak kontrak SeaDrop / fee recipient palsu secara bawaan."""
+    status = seadrop_target_status(cfg)
+    if not status["seadrop_known"] \
+            and not status["allow_unverified_seadrop_contract"]:
+        raise SafetyError(
+            "seadrop_contract %s tidak ada di daftar SeaDrop dikenal "
+            "%s; ditolak. Kalau memang deployment resmi chain ini, "
+            "set allow_unverified_seadrop_contract=true di config "
+            "setelah memverifikasi alamatnya sendiri"
+            % (cfg.seadrop_contract, sorted(KNOWN_SEADROP_CONTRACTS)))
+    if not status["fee_recipient_known"] \
+            and not status["allow_unverified_fee_recipient"]:
+        raise SafetyError(
+            "fee_recipient %s tidak ada di daftar dikenal %s; "
+            "ditolak. Kalau memang benar, set "
+            "allow_unverified_fee_recipient=true di config setelah "
+            "memverifikasi alamatnya sendiri"
+            % (cfg.fee_recipient, sorted(KNOWN_FEE_RECIPIENTS)))
+    return status
+
+
 def _eth_call(rpc, to, data: bytes, sender=None, value=0):
     tx = {"to": to, "data": "0x" + data.hex(), "value": hex(value)}
     if sender:
@@ -42,7 +102,33 @@ def _eth_call(rpc, to, data: bytes, sender=None, value=0):
     result = rpc.call("eth_call", [tx, "latest"])
     if not result or result == "0x":
         return b""
-    return bytes.fromhex(result[2:])
+    if not isinstance(result, str) or not result.startswith("0x"):
+        raise SeaDropError("respons eth_call tidak valid")
+    try:
+        return bytes.fromhex(result[2:])
+    except ValueError as err:
+        raise SeaDropError("respons eth_call bukan hex valid") from err
+
+
+def contract_has_code(rpc, address: str):
+    """True/False dari eth_getCode, None bila RPC tidak bisa menjawab."""
+    try:
+        code = rpc.call("eth_getCode", [address, "latest"])
+    except Exception:
+        return None
+    if not isinstance(code, str):
+        return None
+    return bool(code and code != "0x" and code != "0x0")
+
+
+def require_contract_code(rpc, address: str, label: str):
+    has = contract_has_code(rpc, address)
+    if has is not True:
+        raise SeaDropError(
+            "%s %s tidak terbukti punya code di chain ini "
+            "(eth_getCode %s); ditolak"
+            % (label, address,
+               "kosong" if has is False else "tidak bisa dicek"))
 
 
 def get_public_drop(rpc, seadrop: str, nft_contract: str) -> PublicDrop:
@@ -80,7 +166,24 @@ def get_allowed_fee_recipients(rpc, seadrop: str, nft_contract: str):
     if len(words) < 2:
         return []
     length = words[1]
+    if length > 1024:
+        return []
     return [decode_address_word(w) for w in words[2:2 + length]]
+
+
+def get_mint_stats(rpc, seadrop: str, nft_contract: str, sender: str):
+    """(sudah_dimint_wallet, total_supply, max_supply) via
+    getMintStats(address,address), atau None bila tidak bisa dicek."""
+    data = encode_call("getMintStats(address,address)",
+                       [nft_contract, sender])
+    try:
+        raw = _eth_call(rpc, seadrop, data)
+    except Exception:
+        return None
+    words = decode_words(raw)
+    if len(words) < 3:
+        return None
+    return words[0], words[1], words[2]
 
 
 _ADDR_RE = re.compile(r"^0x[0-9a-fA-F]{40}$")
@@ -90,27 +193,30 @@ def normalize_collection_input(value: str) -> str:
     """Terima slug, URL koleksi OpenSea, atau alamat kontrak langsung.
 
     Return alamat kontrak kalau input memang alamat, selain itu slug
-    bersih. Ini membuat fallback tanpa API key semulus mungkin:
-    pengguna cukup tempel alamat kontrak dari halaman koleksi.
+    bersih yang lolos pola aman. Slug seperti '../' atau 'a/b'
+    ditolak keras (SafetyError), tidak pernah diteruskan ke URL API.
     """
     text = (value or "").strip()
     if _ADDR_RE.match(text):
         return text
     m = re.search(r"opensea\.io/collection/([A-Za-z0-9_-]+)", text)
     if m:
-        return m.group(1)
-    return text.strip("/")
+        return validate_slug(m.group(1))
+    return validate_slug(text)
 
 
 def resolve_slug(slug: str, api_key_env: str, fetcher=None) -> str:
     """Slug -> alamat kontrak NFT via OpenSea API v2 (butuh API key).
 
-    Jujur: OpenSea API v2 mewajibkan API key untuk endpoint koleksi;
-    tidak ada jalur publik resmi tanpa key, dan bot ini tidak
-    scraping/bypass. Tanpa key, isi field contract dengan alamat
-    kontrak NFT (terlihat di halaman koleksi OpenSea bagian detail,
-    atau di explorer) — itu jalur yang sama persis hasilnya.
+    Nama env dikunci daftar resmi: config jahat tidak bisa menunjuk
+    FCFS_PRIVATE_KEY sebagai "API key" lalu mengirimnya ke API.
+    Slug divalidasi pola aman dan di-quote sebelum masuk URL.
     """
+    if api_key_env not in ALLOWED_OPENSEA_API_KEY_ENVS:
+        raise SafetyError(
+            "opensea_api_key_env %r ditolak; hanya nama resmi %s "
+            "yang diizinkan" % (api_key_env,
+                                sorted(ALLOWED_OPENSEA_API_KEY_ENVS)))
     slug = normalize_collection_input(slug)
     if _ADDR_RE.match(slug):
         return slug
@@ -123,25 +229,37 @@ def resolve_slug(slug: str, api_key_env: str, fetcher=None) -> str:
             "dengan alamat kontrak NFT dari halaman koleksi OpenSea "
             "(bagian detail kontrak) atau tempel alamatnya ke "
             "collection_slug" % api_key_env)
-    url = "https://api.opensea.io/api/v2/collections/%s" % slug
+    url = "https://api.opensea.io/api/v2/collections/%s" \
+        % quote(slug, safe="-_")
     if fetcher is None:
+        opener = no_redirect_opener()
+
         def fetcher(u, key):
             req = urllib.request.Request(
                 u, headers={"X-API-KEY": key, "Accept": "application/json",
                             "User-Agent": "fcfs-mint-bot/1.0"})
-            with urllib.request.urlopen(req, timeout=15) as resp:
-                return json.loads(resp.read().decode())
+            with opener.open(req, timeout=15) as resp:
+                return json.loads(resp.read(1024 * 1024).decode())
     payload = fetcher(url, api_key)
     contracts = payload.get("contracts") or []
     if not contracts or not contracts[0].get("address"):
         raise SeaDropError("kontrak untuk slug %r tidak ditemukan" % slug)
-    return contracts[0]["address"]
+    address = contracts[0]["address"]
+    if not _ADDR_RE.match(address or ""):
+        raise SeaDropError(
+            "alamat kontrak dari API untuk slug %r tidak valid" % slug)
+    return address
 
 
-def prepare_seadrop_mint(cfg, rpc, sender: str, log=print, fetcher=None):
+def prepare_seadrop_mint(cfg, rpc, sender: str, log=print, fetcher=None,
+                         now=None):
     """Return (to, data, value_wei, open_timestamp_or_None, drop)."""
+    now = time.time() if now is None else now
+    require_known_seadrop_targets(cfg)
     nft = cfg.contract or resolve_slug(cfg.collection_slug,
                                        cfg.opensea_api_key_env, fetcher)
+    if not _ADDR_RE.match(nft or ""):
+        raise SeaDropError("kontrak NFT tidak valid: %r" % nft)
     drop = get_public_drop(rpc, cfg.seadrop_contract, nft)
     root = get_allowlist_root(rpc, cfg.seadrop_contract, nft)
     has_allowlist = root != b"\x00" * 32
@@ -155,6 +273,15 @@ def prepare_seadrop_mint(cfg, rpc, sender: str, log=print, fetcher=None):
         raise SeaDropError(
             "tidak ada public drop SeaDrop untuk kontrak ini (mungkin "
             "signed mint / mint lewat halaman lain); bot berhenti")
+    if now > drop.end_time:
+        raise SeaDropError(
+            "public drop sudah berakhir (endTime %d, sekarang %d); "
+            "berhenti" % (drop.end_time, int(now)))
+    open_ts = cfg.open_timestamp
+    if open_ts is not None and open_ts > drop.end_time:
+        raise SeaDropError(
+            "jam buka config (%d) lewat endTime drop (%d); berhenti"
+            % (int(open_ts), drop.end_time))
 
     if has_allowlist:
         log("catatan: koleksi juga punya allowlist, tapi public drop ada; "
@@ -163,28 +290,64 @@ def prepare_seadrop_mint(cfg, rpc, sender: str, log=print, fetcher=None):
         raise SeaDropError(
             "quantity %d melebihi batas per wallet %d"
             % (cfg.quantity, drop.max_per_wallet))
-    if drop.restrict_fee_recipients:
-        allowed = [a.lower() for a in get_allowed_fee_recipients(
-            rpc, cfg.seadrop_contract, nft)]
-        if allowed and cfg.fee_recipient.lower() not in allowed:
-            raise SeaDropError(
-                "fee_recipient tidak ada di daftar yang diizinkan koleksi: "
-                "%s" % ", ".join(allowed))
-
     value = drop.mint_price_wei * cfg.quantity
     if value > cfg.max_value_wei:
         raise SafetyError(
             "total harga %d wei melebihi max_value_wei %d; ditolak"
             % (value, cfg.max_value_wei))
+    # Tujuan value wajib kontrak beneran sebelum calldata dibangun.
+    require_contract_code(rpc, nft, "kontrak NFT")
+    require_contract_code(rpc, cfg.seadrop_contract, "kontrak SeaDrop")
+    stats = get_mint_stats(rpc, cfg.seadrop_contract, nft, sender)
+    if stats is None:
+        log("catatan ringkasan: jumlah yang sudah dimint wallet %s "
+            "TIDAK BISA dicek via getMintStats kontrak ini; batas "
+            "per wallet (%d) hanya dicek terhadap quantity %d, "
+            "cek manual riwayat mint wallet ini"
+            % (sender, drop.max_per_wallet, cfg.quantity))
+    else:
+        minted, total_supply, max_supply = stats
+        log("mint stats wallet: sudah mint %d, total supply %d, "
+            "max supply %d" % (minted, total_supply, max_supply))
+        if drop.max_per_wallet \
+                and minted + cfg.quantity > drop.max_per_wallet:
+            raise SeaDropError(
+                "wallet sudah mint %d + quantity %d melebihi batas "
+                "per wallet %d; berhenti"
+                % (minted, cfg.quantity, drop.max_per_wallet))
+        if max_supply and total_supply + cfg.quantity > max_supply:
+            raise SeaDropError(
+                "supply hampir habis (%d/%d) untuk quantity %d; "
+                "berhenti" % (total_supply, max_supply, cfg.quantity))
+    if drop.restrict_fee_recipients:
+        allowed = [a.lower() for a in get_allowed_fee_recipients(
+            rpc, cfg.seadrop_contract, nft)]
+        if not allowed:
+            raise SeaDropError(
+                "drop membatasi fee recipient tapi daftar yang "
+                "diizinkan tidak bisa dibaca/kosong; berhenti "
+                "(tidak bisa verifikasi fee_recipient)")
+        if cfg.fee_recipient.lower() not in allowed:
+            raise SeaDropError(
+                "fee_recipient tidak ada di daftar yang diizinkan koleksi: "
+                "%s" % ", ".join(allowed))
+
     data = encode_call(
         "mintPublic(address,address,address,uint256)",
         [nft, cfg.fee_recipient, ZERO_ADDR, cfg.quantity])
     check_calldata_safety(data, value, cfg.max_value_wei)
+    status = seadrop_target_status(cfg)
     log("public drop: harga %d wei/item, fee %d bps, maks %d/wallet, "
         "mulai %d, selesai %d" % (drop.mint_price_wei, drop.fee_bps,
                                   drop.max_per_wallet, drop.start_time,
                                   drop.end_time))
-    open_ts = cfg.open_timestamp
+    log("tujuan value: SeaDrop %s (%s), NFT %s, fee_recipient %s (%s)"
+        % (cfg.seadrop_contract,
+           "dikenal" if status["seadrop_known"] else
+           "TIDAK dikenal, diizinkan flag eksplisit",
+           nft, cfg.fee_recipient,
+           "dikenal" if status["fee_recipient_known"] else
+           "TIDAK dikenal, diizinkan flag eksplisit"))
     if open_ts is None:
         open_ts = float(drop.start_time)
     return cfg.seadrop_contract, data, value, open_ts, drop
@@ -206,7 +369,11 @@ def drop_snapshot(drop: PublicDrop) -> dict:
 def probe_drop(cfg, rpc, nft_contract: str = "", fetcher=None) -> dict:
     """Read-only: baca public drop + allowlist root, tanpa key/sign/kirim.
 
-    Dipakai mode --probe dan watcher. Return dict siap JSON.
+    Dipakai mode --probe dan watcher. Return dict siap JSON, termasuk
+    status dikenal/tidaknya SeaDrop+fee recipient dan ada/tidaknya
+    code kontrak (None = tidak bisa dicek). Probe tidak menolak
+    kontrak tak dikenal — penolakan keras ada di jalur mint
+    (prepare_seadrop_mint) dan rencana watcher.
     """
     nft = nft_contract or cfg.contract or resolve_slug(
         cfg.collection_slug, cfg.opensea_api_key_env, fetcher)
@@ -217,7 +384,12 @@ def probe_drop(cfg, rpc, nft_contract: str = "", fetcher=None) -> dict:
         "seadrop_contract": cfg.seadrop_contract,
         "public_drop": drop_snapshot(drop),
         "has_allowlist": root != b"\x00" * 32,
+        "nft_has_code": contract_has_code(rpc, nft),
+        "seadrop_has_code": contract_has_code(rpc, cfg.seadrop_contract),
+        "minted_check": "tidak dicek di probe (tanpa wallet); "
+                        "dicek saat prepare mint per wallet",
     }
+    result.update(seadrop_target_status(cfg))
     if drop.restrict_fee_recipients:
         result["allowed_fee_recipients"] = get_allowed_fee_recipients(
             rpc, cfg.seadrop_contract, nft)

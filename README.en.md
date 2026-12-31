@@ -1,8 +1,9 @@
 # FCFS Mint Bot (EVM)
 
 A first-come-first-served mint bot for EVM chains, including an
-**OpenSea SeaDrop** mode for public drops. Pure Python standard
-library — nothing to install (Python 3.9+).
+**OpenSea SeaDrop** mode for public drops. The Python part is pure
+standard library (Python 3.9+); an optional WalletConnect signer lives
+in `signer/`.
 
 How it works: read config → simulate first (`eth_call`) → pre-sign
 before open time → broadcast exactly at open → watch the receipt →
@@ -11,16 +12,57 @@ speed up with a higher fee if pending → stop on revert/sold out.
 > **Honest note:** this bot does not guarantee winning an FCFS mint.
 > Public RPCs can be slow, networks congest, and supply can vanish in
 > seconds. It only removes manual delay and prepares everything early.
+> Gas already spent is not refunded.
+
+## Verify the source first
+
+Clone only from the official repository:
+
+```
+https://github.com/GulGummy/opensea-mint-bot
+```
+
+Before running anything, verify that the commit you checked out
+matches the commit announced through the repo owner's trusted channel.
+Do not run forks/clones from other addresses, and do not run code whose
+commit you cannot verify. This bot holds a private key and sends real
+transactions.
+
+For the optional signer, pin its dependencies: install exactly from
+the lockfile with `npm ci` inside `signer/` at that verified commit.
+Do not `npm install` the latest versions casually, and do not add or
+change dependencies without reviewing the lockfile diff.
 
 ## Safety
 
-- Use a **burner wallet** with a small balance. Never your main wallet.
+- Use a **burner wallet with a small balance** dedicated to minting.
+  Never your main wallet, and never fund the burner beyond the mint
+  price + gas you are willing to lose.
+- **A config is as dangerous as code.** It decides the contract, RPC,
+  value, caps, webhook, key files, and whether auto-mint is on. Never
+  copy someone else's config. Build your own from the
+  `*.example.json` files and check every field: contract address,
+  `rpc_url`, `chain_id`, `max_value_wei`, `max_fee_per_gas_wei`,
+  `webhook_url`, `key_files`, and `watch_auto_mint`. A config someone
+  hands you can point your funds at their contract.
 - Private keys come from `FCFS_PRIVATE_KEY` or local `600`-permission
-  key files (`--key-file`, repeatable, or `key_files` in config).
-  Keys are never printed, logged, or stored in the JSON config.
+  key files (`--key-file`) outside the repo. Create the key file with
+  a trusted local editor, then `chmod 600`. **Never type a private key
+  into a shell command** (e.g. via `printf`/`echo`/`export` with the
+  real key) — it lands in shell history and can be seen by other
+  processes. Keys are never printed, logged, or stored in JSON config.
+- **Dry-run is the default** on the quick/scheduled/hide paths:
+  without the broadcast/post flag plus `--yes`, no real transaction or
+  listing is sent. Always `--dry-run` and practice on a testnet first.
+- **Manual approval is the default** for the signer: every signing
+  request waits for a human. Auto-approval/auto-policy is **opt-in and
+  risky** — enable it only with narrow price/gas/origin limits you
+  fully understand, because requests that pass the policy are signed
+  without you seeing them. Turn it off when done.
 - The bot **refuses** `approve`, `setApprovalForAll`, `transfer`,
   `transferFrom`, `safeTransferFrom`, `permit` calldata and any value
-  above your own `max_value_wei` cap.
+  above your own `max_value_wei` cap. Set price and gas caps you are
+  willing to pay; do not raise them because someone told you to.
 - `max_fee_per_gas_wei` is a hard fee cap that is never exceeded,
   including during speed-ups. Fees are estimated automatically from
   `eth_feeHistory`, falling back to base fee + priority fee, then
@@ -28,45 +70,104 @@ speed up with a higher fee if pending → stop on revert/sold out.
 - Simulation must pass before broadcast. SeaDrop mode only uses the
   official public `mintPublic` path; allowlist/signed-only drops are
   detected and the bot stops — it never tries to bypass them.
-- Always `--dry-run` and practice on a testnet first.
+- Signer state files (WalletConnect session, policy, approvals,
+  allowed origins, API key) are secrets on par with a key: keep them
+  outside the repo with tight permissions, never commit or share them.
+  This repo's `.gitignore` covers the common patterns, but still check
+  `git status` before committing anything.
 
 ## Quick start
 
+Create your burner key file with a local editor outside the repo,
+then restrict it:
+
 ```bash
-printf '0xYOUR_PRIVATE_KEY' > ~/.fcfs-key && chmod 600 ~/.fcfs-key
-cp config.seadrop.example.json config.json   # edit contract/caps
+chmod 600 <key-file-outside-repo>
+cp config.seadrop.example.json config.json   # edit contract/caps yourself
 python3 -m fcfs_mint --config config.json --probe          # read-only
-python3 -m fcfs_mint --config config.json --key-file ~/.fcfs-key --dry-run
-python3 -m fcfs_mint --config config.json --key-file ~/.fcfs-key
+python3 -m fcfs_mint --config config.json --key-file <key-file> --dry-run
+python3 -m fcfs_mint --config config.json --key-file <key-file>
 ```
 
 Generic mode: copy `config.example.json`, set `contract`,
 `function_signature`, `args`, `value_wei`, `max_value_wei`,
-`open_time` (ISO 8601).
+`open_time` (ISO 8601) — all yourself, verified against the project's
+official sources.
 
 SeaDrop mode: set `contract` to the NFT contract address; price,
 per-wallet limit, and start/end times are read from SeaDrop itself.
 `collection_slug` also works but OpenSea API v2 **requires an API
 key** (`OPENSEA_API_KEY` env) — there is no official keyless route,
-and this bot does not scrape or bypass. A free key is available
-from OpenSea's official instant-key endpoint / developer portal.
-Without a key, paste the NFT
-contract address from the collection page into `contract` (or into
-`collection_slug`; collection URLs are parsed too).
+and this bot does not scrape or bypass. A key is available from
+OpenSea's official instant-key endpoint / developer portal. Without a
+key, paste the NFT contract address from the collection page into
+`contract` (or into `collection_slug`; collection URLs are parsed
+too). Store the API key in a `600` file outside the repo; never type
+it into a shell command.
 
 ## Multi-wallet, watcher, notifications
 
 - **Multi-wallet:** list `key_files` in config or repeat
   `--key-file`. Each wallet mints in parallel with its own quantity
-  and per-wallet limit; results are reported per wallet.
+  and per-wallet limit; results are reported per wallet. Every wallet
+  stays a small-balance burner.
 - **Watcher:** fill `watchlist` (`contract` or `collection_slug`
   entries) and run `--watch`. It polls public drops read-only,
   reports new/changed drops and a mint plan. Auto-mint only happens
   if `watch_auto_mint: true` is set explicitly (same simulation,
-  caps, and safety checks apply). See `config.watch.example.json`.
+  caps, and safety checks apply) — that is risky opt-in: the bot will
+  send transactions without you watching. See
+  `config.watch.example.json`.
 - **Notifications:** structured result lines in the log plus an
   optional generic webhook POST (JSON) to `FCFS_WEBHOOK_URL` env or
   `webhook_url` in config. Payloads contain only public result data.
+  Point the webhook only at your own endpoint.
+
+## Quick / scheduled / hide paths
+
+```
+python3 -m fcfs_mint.quick https://opensea.io/collection/<slug> \
+  --contract 0x... --chain <chain> --address 0x... \
+  --max-value-wei <your-price-cap-wei> --max-fee-gwei <your-gas-cap>
+python3 -m fcfs_mint.schedule https://opensea.io/collection/<slug> \
+  --contract 0x... --chain <chain> --open "<open-time>" \
+  --key-file <key-file> --broadcast --yes --log-file hasil.jsonl
+python3 -m fcfs_mint.hide resolve https://opensea.io/collection/<slug>
+python3 -m fcfs_mint.hide probe <slug>
+python3 -m fcfs_mint.hide mint <slug> --open "<open-time>" \
+  --key-file <key-file> --broadcast --yes
+python3 -m fcfs_mint.hide list <slug> --token-id <id> \
+  --price-eth <price> --duration-min <minutes> \
+  --key-file <key-file> --post --yes
+```
+
+Set your own price cap (`--max-value-wei`) and gas cap
+(`--max-fee-gwei`); check defaults in `--help` and do not rely on
+them for mainnet. All of these default to dry-run: without
+`--broadcast --yes` / `--post --yes` nothing real is sent, and
+dry-run signatures are not printed. Double-check token, price, and
+duration before `--post` — a posted listing can be bought instantly.
+Result logs (`*.jsonl`) contain wallet addresses and transaction
+history; they are gitignored — do not commit or share them.
+
+## WalletConnect signer (optional)
+
+`signer/` contains a WalletConnect signer for approving logins /
+signing requests from sites you open yourself:
+
+1. Install dependencies exactly from the lockfile: `npm ci` in
+   `signer/` at the verified commit (see Verify the source).
+2. Run the signer with the same small-balance burner wallet.
+3. On the target site, choose connect wallet → WalletConnect, and
+   pass the pairing URI/QR to the signer.
+4. **Manual approval is the default:** check the site origin, message
+   / transaction contents, price, and gas before approving anything.
+   Reject requests you do not recognize.
+5. Auto-approval/auto-policy is opt-in only, with narrow
+   price/gas/origin limits you understand; turn it off afterwards.
+6. Signer session state is a secret: keep it outside the repo with
+   tight permissions, never commit/share it, and disconnect/logout
+   when you are done.
 
 ## Tests
 
@@ -83,3 +184,8 @@ automatic fees with caps, multi-wallet, watcher, webhook, and probe.
 - EVM only. ABI encoder covers common types (no tuples/structs).
 - Final speed depends on your RPC and the network, not this bot.
 - One mint transaction per wallet per run.
+
+## License
+
+MIT — see `LICENSE`. Use at your own risk; no guarantee a mint
+succeeds or funds come back.

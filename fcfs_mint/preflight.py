@@ -11,8 +11,9 @@ from .rpc import RpcError, hex_to_int
 
 def signer_status(heartbeat_path="", max_age_seconds=90, now=None):
     """Cek heartbeat signer daemon. Return dict status."""
-    path = heartbeat_path or os.path.expanduser(
-        "~/.fcfs-mint-bot/wc-signer.heartbeat.json")
+    path = os.path.expanduser(heartbeat_path) if heartbeat_path \
+        else os.path.expanduser(
+            "~/.fcfs-mint-bot/wc-signer.heartbeat.json")
     now = time.time() if now is None else now
     try:
         with open(path, "r", encoding="utf-8") as fh:
@@ -76,6 +77,19 @@ def run_preflight(cfg, rpc, address="", heartbeat_path="",
         detail["max_fee_per_gas_wei"] = max_fee
         detail["priority_fee_wei"] = priority
         cap = cfg.max_fee_per_gas_wei
+        total_cap = getattr(cfg, "max_total_fee_wei", 0)
+        detail["max_total_fee_wei"] = total_cap
+        if not total_cap or total_cap <= 0:
+            ok = False
+            lines.append("✗ cap total fee max_total_fee_wei belum "
+                         "diisi (>0 wajib untuk broadcast)")
+        elif cfg.gas_limit and cfg.gas_limit * max_fee > total_cap:
+            ok = False
+            lines.append("✗ total fee terburuk %d wei di atas cap "
+                         "total %d wei"
+                         % (cfg.gas_limit * max_fee, total_cap))
+        else:
+            lines.append("✓ cap total fee %d wei" % total_cap)
         if cap and max_fee > cap:
             ok = False
             lines.append("✗ fee jaringan %.3f gwei di atas cap %.3f gwei"

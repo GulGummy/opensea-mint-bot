@@ -1,10 +1,25 @@
-"""Config JSON + validasi + cek keamanan calldata."""
+"""Config JSON + validasi + cek keamanan calldata.
+
+Aturan keras audit:
+- Nama env di config dikunci ke daftar resmi. Config jahat tidak bisa
+  menunjuk FCFS_PRIVATE_KEY (atau env rahasia lain) sebagai sumber API
+  key / webhook.
+- RPC wajib https (http hanya localhost/127.0.0.1/::1 eksplisit).
+  Webhook wajib https publik; localhost hanya bila allow_local_webhook
+  eksplisit True. IP private/internal/metadata dan URL userinfo ditolak.
+- Calldata dibedah rekursif: multicall/aggregate/batch dan argumen
+  bytes bersarang yang mengandung selector approve/transfer/permit
+  ditolak, bukan hanya selector terluar.
+"""
+import ipaddress
 import json
+import os
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from urllib.parse import urlsplit
 
-from .abi import encode_call, selector
+from .abi import canonical_type, encode_call, parse_signature, selector
 
 # Selector yang tidak pernah boleh dikirim bot mint ini:
 # approve, increaseAllowance, setApprovalForAll, transfer, transferFrom,
@@ -22,7 +37,38 @@ BLOCKED_SELECTORS = {
     ]
 }
 
+# Fungsi batch/multicall dikenal: argumen bersarangnya wajib bisa
+# dibedah; kalau struktur ABI-nya tidak terbaca, tolak (fail closed).
+MULTICALL_SIGNATURES = (
+    "multicall(bytes[])",
+    "multicall(uint256,bytes[])",
+    "aggregate((address,bytes)[])",
+    "aggregate3((address,bool,bytes)[])",
+    "aggregate3Value((address,bool,uint256,bytes)[])",
+    "tryAggregate(bool,(address,bytes)[])",
+    "tryBlockAndAggregate(bool,(address,bytes)[])",
+    "blockAndAggregate((address,bytes)[])",
+    "batch(bytes[])",
+    "executeBatch(address[],uint256[],bytes[])",
+)
+MULTICALL_SELECTORS = {selector(s): s for s in MULTICALL_SIGNATURES}
+
 _ADDR_RE = re.compile(r"^0x[0-9a-fA-F]{40}$")
+_SLUG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
+
+# Daftar resmi nama env yang boleh dirujuk config. Selain ini ditolak
+# keras, termasuk FCFS_PRIVATE_KEY.
+ALLOWED_OPENSEA_API_KEY_ENVS = frozenset({"OPENSEA_API_KEY"})
+ALLOWED_WEBHOOK_URL_ENVS = frozenset({"FCFS_WEBHOOK_URL"})
+
+# Cap total fee bawaan (gas_limit * maxFeePerGas): 0,01 ETH. Broadcast
+# menolak max_total_fee_wei <= 0; naikkan eksplisit di config bila perlu.
+DEFAULT_MAX_TOTAL_FEE_WEI = 10 ** 16
+
+_LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+_INTERNAL_SUFFIXES = (".local", ".internal", ".intranet", ".lan",
+                      ".home", ".corp", ".localhost")
+_METADATA_HOSTS = frozenset({"metadata.google.internal", "metadata"})
 
 
 class ConfigError(ValueError):
@@ -31,6 +77,88 @@ class ConfigError(ValueError):
 
 class SafetyError(ValueError):
     pass
+
+
+def validate_slug(slug: str) -> str:
+    """Slug koleksi aman: alnum, '-' dan '_' saja. '../' dsb ditolak."""
+    if not isinstance(slug, str) or not _SLUG_RE.match(slug or ""):
+        raise SafetyError(
+            "slug tidak valid %r: hanya huruf/angka/'-'/'_' "
+            "(maks 128), tanpa '/' atau '..'" % (slug,))
+    return slug
+
+
+def _host_is_internal(host: str) -> bool:
+    """True untuk IP private/loopback/link-local/metadata & nama internal."""
+    h = host.strip().lower().rstrip(".")
+    if h in _METADATA_HOSTS or h.endswith(_INTERNAL_SUFFIXES):
+        return True
+    # Bentuk IP menyamar: desimal tunggal, hex, oktal berawalan 0.
+    if re.fullmatch(r"0x[0-9a-f]+", h) or re.fullmatch(r"[0-9]+", h):
+        return True
+    if re.fullmatch(r"[0-9.]+", h):
+        try:
+            ip = ipaddress.ip_address(h)
+        except ValueError:
+            return True  # mis. 0177.0.0.1 / 999.1.1.1: bukan host publik sah
+        return not ip.is_global
+    try:
+        ip = ipaddress.ip_address(h)
+    except ValueError:
+        return False  # hostname biasa
+    return not ip.is_global
+
+
+def validate_url(url: str, kind: str = "rpc", allow_local: bool = False) -> str:
+    """Validasi URL RPC/webhook. Return URL apa adanya bila lolos.
+
+    kind="rpc": https wajib, kecuali http ke localhost/127.0.0.1/::1
+    eksplisit (node lokal). Host internal/private/metadata selalu
+    ditolak selain pengecualian loopback itu.
+    kind="webhook": https publik saja; loopback hanya bila allow_local
+    eksplisit True. IP private lain selalu ditolak.
+    URL userinfo (user:pass@host) selalu ditolak.
+    """
+    if not isinstance(url, str) or not url.strip():
+        raise ConfigError("URL %s kosong" % kind)
+    url = url.strip()
+    try:
+        parts = urlsplit(url)
+        port = parts.port  # ValueError bila port tidak valid
+    except ValueError as err:
+        raise ConfigError("URL %s tidak valid: %s" % (kind, err)) from err
+    if parts.username is not None or parts.password is not None:
+        raise SafetyError(
+            "URL %s dengan userinfo (user:pass@) ditolak" % kind)
+    if parts.fragment:
+        raise ConfigError("URL %s tidak boleh berfragment" % kind)
+    host = (parts.hostname or "").lower()
+    if not host:
+        raise ConfigError("URL %s tanpa host" % kind)
+    if port is not None and not (0 < port < 65536):
+        raise ConfigError("port URL %s tidak valid" % kind)
+    is_local = host in _LOCAL_HOSTS
+    if parts.scheme == "http":
+        local_ok = is_local and (kind == "rpc" or allow_local)
+        if not local_ok:
+            raise SafetyError(
+                "URL %s http ditolak (wajib https; http hanya untuk "
+                "localhost eksplisit%s): host %s"
+                % (kind,
+                   "" if kind == "rpc" else
+                   " dengan allow_local_webhook=true", host))
+    elif parts.scheme == "https":
+        if is_local and kind == "webhook" and not allow_local:
+            raise SafetyError(
+                "webhook ke localhost ditolak secara bawaan; set "
+                "allow_local_webhook=true hanya bila memang disengaja")
+    else:
+        raise ConfigError("URL %s harus https://" % kind)
+    if not is_local and _host_is_internal(host):
+        raise SafetyError(
+            "URL %s ke host internal/private/metadata ditolak: %s"
+            % (kind, host))
+    return url
 
 
 @dataclass
@@ -44,7 +172,11 @@ class Config:
     value_wei: int = 0
     max_value_wei: int = 0              # cap wajib; value tidak boleh lewat
     gas_limit: int = 0                  # 0 = estimasi otomatis + margin
-    max_fee_per_gas_wei: int = 0        # cap keras fee EIP-1559; 0 = tanpa cap
+    max_fee_per_gas_wei: int = 0        # cap keras fee per gas; 0 = tanpa cap per-gas
+    # Cap keras TOTAL fee: gas_limit * maxFeePerGas tidak boleh lewat
+    # ini. Wajib > 0 untuk broadcast (0 hanya untuk probe/dry-run dan
+    # broadcast akan ditolak). Bawaan 0,01 ETH.
+    max_total_fee_wei: int = DEFAULT_MAX_TOTAL_FEE_WEI
     max_priority_fee_wei: int = 0       # 0 = estimasi dari jaringan
     fee_multiplier: float = 1.0         # pengali estimasi fee jaringan
     priority_percentile: int = 50       # persentil reward feeHistory (0-100)
@@ -57,15 +189,21 @@ class Config:
     collection_slug: str = ""
     seadrop_contract: str = "0x00005EA00Ac477B1030CE78506496e8C2dE24bf5"
     fee_recipient: str = "0x0000a26b00c1F0DF003000390027140000fAa719"
+    # Kontrak SeaDrop / fee recipient di luar daftar dikenal ditolak
+    # secara bawaan; flag ini = pengakuan eksplisit pengguna (tetap
+    # ditampilkan di ringkasan konfirmasi sebelum MINT).
+    allow_unverified_seadrop_contract: bool = False
+    allow_unverified_fee_recipient: bool = False
     quantity: int = 1                   # per wallet (multi-wallet: tiap wallet)
-    opensea_api_key_env: str = "OPENSEA_API_KEY"
+    opensea_api_key_env: str = "OPENSEA_API_KEY"   # dikunci daftar resmi
     # multi-wallet: daftar file key burner (izin 600). Kosong = satu wallet
     # dari --key-file / env FCFS_PRIVATE_KEY.
     key_files: list = field(default_factory=list)
     # notifikasi webhook generik (POST JSON). URL dari env lebih diutamakan
     # supaya tidak perlu menulis URL bertoken di config.
     webhook_url: str = ""
-    webhook_url_env: str = "FCFS_WEBHOOK_URL"
+    webhook_url_env: str = "FCFS_WEBHOOK_URL"      # dikunci daftar resmi
+    allow_local_webhook: bool = False   # webhook localhost hanya bila True
     # watcher: pantau daftar drop. Tiap entri dict:
     # {"contract": "0x...", "label": "nama bebas"} atau
     # {"collection_slug": "slug", "label": "..."}.
@@ -73,6 +211,7 @@ class Config:
     watch_interval_seconds: float = 60.0
     watch_auto_mint: bool = False       # mint otomatis HANYA kalau True
     watch_max_rounds: int = 0           # 0 = pantau terus; >0 = berhenti
+    watch_max_mint_attempts: int = 3    # batas retry auto-mint per entri
 
     @property
     def open_timestamp(self):
@@ -83,15 +222,38 @@ class Config:
             dt = dt.replace(tzinfo=timezone.utc)
         return dt.timestamp()
 
+    def _check_ints(self):
+        for name in ("chain_id", "value_wei", "max_value_wei", "gas_limit",
+                     "max_fee_per_gas_wei", "max_total_fee_wei",
+                     "max_priority_fee_wei", "quantity", "max_retries",
+                     "priority_percentile", "watch_max_rounds",
+                     "watch_max_mint_attempts"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise ConfigError("%s harus bilangan bulat" % name)
+
     def validate(self):
-        if not self.rpc_url.startswith(("http://", "https://")):
-            raise ConfigError("rpc_url harus http(s)://")
+        self._check_ints()
+        # Nama env dikunci: config tidak bisa menunjuk env rahasia lain.
+        if self.opensea_api_key_env not in ALLOWED_OPENSEA_API_KEY_ENVS:
+            raise SafetyError(
+                "opensea_api_key_env %r ditolak; hanya nama resmi %s "
+                "yang diizinkan" % (self.opensea_api_key_env,
+                                    sorted(ALLOWED_OPENSEA_API_KEY_ENVS)))
+        if self.webhook_url_env not in ALLOWED_WEBHOOK_URL_ENVS:
+            raise SafetyError(
+                "webhook_url_env %r ditolak; hanya nama resmi %s "
+                "yang diizinkan" % (self.webhook_url_env,
+                                    sorted(ALLOWED_WEBHOOK_URL_ENVS)))
+        validate_url(self.rpc_url, "rpc")
         if self.chain_id <= 0:
             raise ConfigError("chain_id harus positif")
         if self.mode not in ("generic", "seadrop"):
             raise ConfigError("mode harus 'generic' atau 'seadrop'")
         if self.mode == "generic" and not _ADDR_RE.match(self.contract or ""):
             raise ConfigError("contract harus address 0x + 40 hex")
+        if self.collection_slug:
+            _validate_slug_or_address(self.collection_slug)
         if self.mode == "seadrop":
             if self.contract and not _ADDR_RE.match(self.contract):
                 raise ConfigError("contract (NFT) tidak valid")
@@ -99,9 +261,9 @@ class Config:
                     and not self.watchlist:
                 raise ConfigError("seadrop butuh contract, "
                                   "collection_slug, atau watchlist")
-            if not _ADDR_RE.match(self.seadrop_contract):
+            if not _ADDR_RE.match(self.seadrop_contract or ""):
                 raise ConfigError("seadrop_contract tidak valid")
-            if not _ADDR_RE.match(self.fee_recipient):
+            if not _ADDR_RE.match(self.fee_recipient or ""):
                 raise ConfigError("fee_recipient tidak valid")
             if self.quantity <= 0:
                 raise ConfigError("quantity harus >= 1")
@@ -115,23 +277,32 @@ class Config:
             raise ConfigError("gas_limit/max_retries tidak boleh negatif")
         if self.poll_interval_seconds <= 0:
             raise ConfigError("poll_interval_seconds harus > 0")
-        if self.fee_multiplier <= 0:
-            raise ConfigError("fee_multiplier harus > 0")
+        if not (0 < self.fee_multiplier <= 10):
+            raise ConfigError("fee_multiplier harus > 0 dan <= 10")
         if not 0 <= self.priority_percentile <= 100:
             raise ConfigError("priority_percentile harus 0-100")
-        if self.max_fee_per_gas_wei < 0 or self.max_priority_fee_wei < 0:
-            raise ConfigError("fee tidak boleh negatif")
-        if not all(isinstance(p, str) and p for p in self.key_files):
+        if self.max_fee_per_gas_wei < 0 or self.max_priority_fee_wei < 0 \
+                or self.max_total_fee_wei < 0:
+            raise ConfigError("fee/cap fee tidak boleh negatif")
+        if not isinstance(self.key_files, list) or not all(
+                isinstance(p, str) and p for p in self.key_files):
             raise ConfigError("key_files harus daftar path string")
+        # Expand ~ dan normalisasi supaya duplikat via path berbeda
+        # bentuk (~/x vs /home/user/x) ketahuan di sini; key sama dari
+        # file berbeda ketahuan saat key dimuat (cli/multi/watcher).
+        self.key_files = [os.path.normpath(os.path.expanduser(p))
+                          for p in self.key_files]
         if len(set(self.key_files)) != len(self.key_files):
             raise ConfigError("key_files tidak boleh duplikat")
-        if self.webhook_url and not self.webhook_url.startswith(
-                ("http://", "https://")):
-            raise ConfigError("webhook_url harus http(s)://")
+        if self.webhook_url:
+            validate_url(self.webhook_url, "webhook",
+                         allow_local=bool(self.allow_local_webhook))
         if self.watch_interval_seconds <= 0:
             raise ConfigError("watch_interval_seconds harus > 0")
         if self.watch_max_rounds < 0:
             raise ConfigError("watch_max_rounds tidak boleh negatif")
+        if not (1 <= self.watch_max_mint_attempts <= 10):
+            raise ConfigError("watch_max_mint_attempts harus 1-10")
         for entry in self.watchlist:
             if not isinstance(entry, dict):
                 raise ConfigError("watchlist harus daftar object")
@@ -143,6 +314,8 @@ class Config:
             if contract and not _ADDR_RE.match(contract):
                 raise ConfigError("watchlist contract tidak valid: %r"
                                   % contract)
+            if entry.get("collection_slug"):
+                _validate_slug_or_address(entry["collection_slug"])
             if not contract and not entry.get("collection_slug"):
                 raise ConfigError(
                     "tiap entri watchlist butuh contract atau "
@@ -152,9 +325,24 @@ class Config:
         return self
 
 
+def _validate_slug_or_address(value: str):
+    """collection_slug boleh slug aman, alamat kontrak, atau URL koleksi
+    OpenSea yang slug-nya aman. Selain itu (mis. '../') ditolak."""
+    text = (value or "").strip()
+    if _ADDR_RE.match(text):
+        return text
+    m = re.search(r"opensea\.io/collection/([A-Za-z0-9_-]+)", text)
+    if m:
+        return validate_slug(m.group(1))
+    return validate_slug(text)
+
+
 def load_config(path: str) -> Config:
+    path = os.path.expanduser(path)
     with open(path, "r", encoding="utf-8") as fh:
         raw = json.load(fh)
+    if not isinstance(raw, dict):
+        raise ConfigError("config harus object JSON")
     known = {f for f in Config.__dataclass_fields__}
     unknown = set(raw) - known
     if unknown:
@@ -162,21 +350,164 @@ def load_config(path: str) -> Config:
     return Config(**raw).validate()
 
 
-def check_calldata_safety(data: bytes, value_wei: int, max_value_wei: int):
-    if value_wei > max_value_wei:
-        raise SafetyError("value %d wei melebihi cap %d wei; ditolak"
-                          % (value_wei, max_value_wei))
-    if len(data) >= 4 and data[:4] in BLOCKED_SELECTORS:
+# --- bedah calldata bersarang --------------------------------------------
+
+_MAX_SCAN_DEPTH = 6
+_MAX_SCAN_ITEMS = 1024
+
+
+def _blocked_in(blob: bytes):
+    """Nama fungsi terlarang bila selector-nya muncul di blob, else None."""
+    for sel, name in BLOCKED_SELECTORS.items():
+        if sel in blob:
+            return name, sel
+    return None
+
+
+def _scan_nested_bytes(content: bytes, depth: int, context: str):
+    """Isi argumen bytes bersarang: tolak selector bahaya di mana pun
+    di dalamnya, dan bedah rekursif bila isinya sendiri calldata
+    (selector dikenal/multicall di awal)."""
+    hit = _blocked_in(content)
+    if hit:
+        raise SafetyError(
+            "calldata bersarang (%s) mengandung %s (selector 0x%s); "
+            "bot mint menolak approve/transfer/permit di dalam "
+            "multicall/argumen bytes" % (context, hit[0], hit[1].hex()))
+    if len(content) >= 4 and content[:4] in MULTICALL_SELECTORS:
+        _scan_calldata(content, depth + 1)
+
+
+def _word_at(buf: bytes, offset: int):
+    if offset < 0 or offset + 32 > len(buf):
+        return None
+    return int.from_bytes(buf[offset:offset + 32], "big")
+
+
+def _scan_dynamic(buf: bytes, offset: int, depth: int, seen: set):
+    """Bedah satu region dinamis ABI di buf[offset:] (word panjang +
+    isi). Dicoba sebagai bytes dan sebagai array (bytes[]/tuple[]);
+    selector bahaya di isi bytes mana pun = tolak. Return True bila
+    region terbaca sebagai struktur dinamis yang masuk akal."""
+    if depth > _MAX_SCAN_DEPTH:
+        raise SafetyError("calldata bersarang terlalu dalam; ditolak")
+    if offset in seen:
+        return False
+    length = _word_at(buf, offset)
+    if length is None or length > len(buf):
+        return False
+    start = offset + 32
+    if start + length > len(buf) and length > _MAX_SCAN_ITEMS:
+        return False
+    seen = seen | {offset}
+    readable = False
+    # Sebagai bytes/string: isi sepanjang length.
+    if start + length <= len(buf):
+        readable = True
+        if length >= 4:
+            _scan_nested_bytes(buf[start:start + length], depth,
+                               "argumen bytes")
+    # Sebagai array: length elemen, tiap elemen word offset (relatif
+    # ke start untuk bytes[]/tuple[]) atau tuple inline.
+    if 0 < length <= _MAX_SCAN_ITEMS and start + 32 * length <= len(buf):
+        readable = True
+        for i in range(length):
+            elem_word = _word_at(buf, start + 32 * i)
+            if elem_word is None:
+                continue
+            # Elemen dinamis: offset relatif ke start (bytes[]).
+            if elem_word % 32 == 0 and start + elem_word + 32 <= len(buf):
+                _scan_dynamic(buf, start + elem_word, depth + 1, seen)
+            # Tuple inline (aggregate): (address, bytes) /
+            # (address, bool, bytes) / (address, bool, uint, bytes):
+            # word offset bytes relatif ke awal tuple.
+            tuple_start = start + elem_word if (
+                elem_word % 32 == 0
+                and start + elem_word + 32 <= len(buf)) else None
+            if tuple_start is not None:
+                for j in (1, 2, 3):
+                    inner = _word_at(buf, tuple_start + 32 * j)
+                    if inner is not None and inner % 32 == 0 \
+                            and tuple_start + inner + 32 <= len(buf):
+                        _scan_dynamic(buf, tuple_start + inner,
+                                      depth + 1, seen)
+    return readable
+
+
+def _scan_calldata(data: bytes, depth: int = 0):
+    if depth > _MAX_SCAN_DEPTH:
+        raise SafetyError("calldata bersarang terlalu dalam; ditolak")
+    if len(data) < 4:
+        return
+    sel = data[:4]
+    if sel in BLOCKED_SELECTORS:
         raise SafetyError(
             "calldata memanggil %s (selector 0x%s); bot mint menolak "
-            "approve/transfer/permit" % (BLOCKED_SELECTORS[data[:4]],
-                                         data[:4].hex()))
+            "approve/transfer/permit" % (BLOCKED_SELECTORS[sel], sel.hex()))
+    payload = data[4:]
+    if not payload:
+        return
+    is_multicall = sel in MULTICALL_SELECTORS
+    # Head words: yang tampak seperti offset dinamis dibedah.
+    scanned_any = False
+    head_words = min(len(payload) // 32, 32)
+    for i in range(head_words):
+        word = _word_at(payload, 32 * i)
+        if word is None or word % 32 or word == 0:
+            continue
+        if word + 32 <= len(payload):
+            if _scan_dynamic(payload, word, depth, set()):
+                scanned_any = True
+    if is_multicall and not scanned_any:
+        raise SafetyError(
+            "calldata %s tidak bisa dibedah argumen bersarangnya; "
+            "ditolak (fail closed)" % MULTICALL_SELECTORS[sel])
+
+
+def check_calldata_safety(data: bytes, value_wei: int, max_value_wei: int):
+    if value_wei < 0 or value_wei > max_value_wei:
+        raise SafetyError("value %d wei melebihi cap %d wei; ditolak"
+                          % (value_wei, max_value_wei))
+    _scan_calldata(bytes(data))
+
+
+def _scan_arg_value(type_name: str, value, depth: int = 0):
+    """Bedah argumen config sesuai tipenya sebelum encode: bytes dan
+    bytes[] yang mengandung selector bahaya ditolak walau fungsi
+    luarnya tidak dikenal."""
+    if depth > _MAX_SCAN_DEPTH:
+        raise SafetyError("argumen bersarang terlalu dalam; ditolak")
+    t = canonical_type(type_name)
+    if t.endswith("[]"):
+        if isinstance(value, (list, tuple)):
+            for item in value:
+                _scan_arg_value(t[:-2], item, depth + 1)
+        return
+    if t == "bytes" or (t.startswith("bytes") and t[5:].isdigit()):
+        if isinstance(value, (bytes, bytearray)):
+            content = bytes(value)
+        elif isinstance(value, str):
+            s = value.strip()
+            if s.startswith(("0x", "0X")):
+                s = s[2:]
+            try:
+                content = bytes.fromhex(s) if s else b""
+            except ValueError:
+                return  # encode_call akan menolak hex rusak
+        else:
+            return
+        if len(content) >= 4:
+            _scan_nested_bytes(content, depth, "argumen %s" % t)
 
 
 def build_generic_calldata(cfg: Config) -> bytes:
-    data = encode_call(cfg.function_signature, cfg.args)
-    check_calldata_safety(data, cfg.value_wei, cfg.max_value_wei)
     # double-check selector dari signature, bukan hanya bytes hasil encode
     if selector(cfg.function_signature) in BLOCKED_SELECTORS:
         raise SafetyError("function_signature termasuk daftar terlarang")
+    _name, types = parse_signature(cfg.function_signature)
+    if len(cfg.args) == len(types):
+        for type_name, value in zip(types, cfg.args):
+            _scan_arg_value(type_name, value)
+    data = encode_call(cfg.function_signature, cfg.args)
+    check_calldata_safety(data, cfg.value_wei, cfg.max_value_wei)
     return data

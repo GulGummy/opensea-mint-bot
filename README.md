@@ -1,8 +1,8 @@
 # Bot Mint FCFS EVM
 
 Bot mint *first-come-first-served* untuk jaringan EVM, termasuk mode
-**OpenSea SeaDrop**. Ditulis murni dengan Python standard library —
-tidak perlu install apa pun (Python 3.9+).
+**OpenSea SeaDrop** untuk drop publik. Bagian Python murni standard
+library (Python 3.9+); signer WalletConnect opsional ada di `signer/`.
 
 Cara kerjanya: baca config → simulasi transaksi dulu (`eth_call`) →
 tanda tangani transaksi sebelum jam buka → broadcast tepat jam buka →
@@ -11,54 +11,103 @@ tinggi → berhenti kalau revert/supply habis.
 
 > **Jujur dulu:** bot ini tidak menjamin menang FCFS. RPC publik bisa
 > lambat, jaringan bisa padat, dan mint bisa habis dalam hitungan detik.
-> Bot ini hanya menghilangkan jeda manual (klik, konfirmasi wallet) dan
-> menyiapkan semuanya sebelum jam buka.
+> Bot ini hanya menghilangkan jeda manual dan menyiapkan semuanya
+> sebelum jam buka. Mint tetap bisa gagal; gas yang sudah terpakai
+> tidak kembali.
 
-## Keamanan
+## Verifikasi sumber dulu
 
-- Pakai **wallet burner** saldo kecil khusus mint. Jangan pernah pakai
-  wallet utama.
+Clone hanya dari repo resmi:
+
+```
+https://github.com/GulGummy/opensea-mint-bot
+```
+
+Sebelum menjalankan apa pun, verifikasi commit yang kamu checkout
+cocok dengan commit yang diumumkan lewat kanal tepercaya pemilik repo.
+Jangan menjalankan fork/clone dari alamat lain, dan jangan menjalankan
+kode yang commit-nya tidak bisa kamu verifikasi. Baca diff-nya kalau
+ragu — bot ini memegang private key dan mengirim transaksi sungguhan.
+
+Untuk signer opsional, pin dependency-nya: install persis dari
+lockfile dengan `npm ci` di folder `signer/` pada commit terverifikasi
+itu. Jangan `npm install` versi terbaru sembarangan dan jangan
+menambah/mengubah dependency tanpa meninjau perubahan lockfile-nya.
+
+## Keamanan (baca sebelum pakai)
+
+- Pakai **wallet burner saldo kecil** khusus mint. Jangan pernah pakai
+  wallet utama, dan jangan isi burner melebihi harga mint + gas yang
+  rela kamu hilangkan.
+- **Config sama berbahayanya dengan kode.** Config menentukan kontrak,
+  RPC, value, cap, webhook, daftar key file, dan apakah mint otomatis
+  aktif. Jangan menyalin config dari orang lain. Buat config sendiri
+  dari file `*.example.json`, lalu periksa satu per satu: alamat
+  kontrak, `rpc_url`, `chain_id`, `max_value_wei`,
+  `max_fee_per_gas_wei`, `webhook_url`, `key_files`, dan
+  `watch_auto_mint`. Config kiriman orang bisa mengarahkan dana ke
+  kontrak mereka.
 - Private key dibaca dari env `FCFS_PRIVATE_KEY` atau file lokal
-  berizin `600` (`--key-file`). Key tidak pernah dicetak/log, dan tidak
-  boleh ditulis di config JSON.
+  berizin `600` (`--key-file`) di luar repo. Buat file key dengan
+  editor lokal tepercaya, lalu `chmod 600`. **Jangan** mengetik
+  private key di perintah shell (mis. lewat `printf`/`echo`/`export`
+  dengan key aslinya) — key akan tersimpan di shell history dan bisa
+  terlihat proses lain. Key tidak boleh ditulis di config JSON, tidak
+  pernah dicetak/log oleh bot.
+- **Dry-run adalah default** di jalur cepat/terjadwal/hide: tanpa flag
+  broadcast/post plus `--yes`, tidak ada transaksi atau listing
+  sungguhan. Selalu dry-run dan latihan di testnet dulu sebelum
+  mainnet.
+- **Approval manual adalah default** untuk signer: setiap permintaan
+  tanda tangan menunggu persetujuan manusia. Auto-approval/auto-policy
+  bersifat **opt-in dan berisiko** — hanya aktifkan kalau kamu paham
+  persis batas harga/gas/origin yang kamu izinkan, karena permintaan
+  yang lolos policy akan ditandatangani tanpa kamu lihat. Matikan lagi
+  setelah selesai.
 - Bot **menolak** calldata `approve`, `setApprovalForAll`, `transfer`,
   `transferFrom`, `safeTransferFrom`, `permit`, dan value di atas cap
-  `max_value_wei` yang kamu tetapkan sendiri.
+  `max_value_wei` yang kamu tetapkan sendiri. Tetapkan cap harga dan
+  cap gas yang rela kamu bayar; jangan longgarkan cap hanya karena
+  disuruh orang lain.
 - Simulasi `eth_call` wajib lolos sebelum broadcast. Kalau simulasi
   revert (mis. supply habis), bot berhenti dan tidak mengirim apa pun.
 - Mode SeaDrop hanya memakai jalur publik resmi `mintPublic`. Kalau
   koleksi hanya allowlist / signed mint, bot berhenti dengan penjelasan
   — tidak mengakali apa pun.
-- Selalu jalankan `--dry-run` dan latihan di testnet dulu sebelum
-  mainnet.
+- File state signer (sesi WalletConnect, policy, approval, daftar
+  origin, API key) adalah rahasia setara key: simpan di luar repo,
+  izin ketat, jangan di-commit, jangan di-share. `.gitignore` repo ini
+  sudah menutup pola-pola umumnya, tapi tetap periksa `git status`
+  sebelum commit apa pun.
 
 ## Tutor singkat
 
 ### 1. Siapkan wallet burner
 
-Buat wallet baru khusus mint, isi secukupnya (harga mint + gas). Simpan
-private key-nya di file berizin ketat:
+Buat wallet baru khusus mint, isi secukupnya (harga mint + gas).
+Simpan private key-nya di file di luar repo memakai editor lokal,
+lalu batasi izinnya:
 
 ```bash
-printf '0xPRIVATE_KEY_KAMU' > ~/.fcfs-key
-chmod 600 ~/.fcfs-key
+chmod 600 <file-key-di-luar-repo>
 ```
 
-Atau lewat env: `export FCFS_PRIVATE_KEY=0x...`
+Jangan membuat file itu dengan mengetik key-nya di shell (lihat
+bagian Keamanan).
 
 ### 2a. Mode generik (kontrak mint apa pun)
 
-Salin `config.example.json` jadi `config.json`, isi:
+Salin `config.example.json` jadi `config.json` (file ini sudah masuk
+`.gitignore`), lalu isi sendiri setiap field:
 
-- `rpc_url` — RPC jaringan tujuan (RPC berbayar/privat lebih cepat
-  daripada publik)
-- `chain_id` — mis. Ethereum `1`, Base `8453`
-- `contract` — alamat kontrak mint
+- `rpc_url` — RPC jaringan tujuan
+- `chain_id` — ID jaringan tujuan; bot berhenti kalau RPC beda chain
+- `contract` — alamat kontrak mint, verifikasi dari sumber resmi proyek
 - `function_signature` + `args` — mis. `mint(uint256)` dan `[1]`
 - `value_wei` — harga mint dalam wei (1 ETH = 1000000000000000000 wei)
 - `max_value_wei` — batas maksimum yang rela kamu bayar; bot menolak
   kalau value melewatinya
-- `open_time` — jam buka format ISO, mis. `2027-01-01T12:00:00+07:00`
+- `open_time` — jam buka format ISO 8601
 
 ### 2b. Mode OpenSea (SeaDrop)
 
@@ -73,11 +122,11 @@ batas per wallet, waktu mulai/selesai. Value dihitung otomatis
 
 Jujur soal slug: OpenSea API v2 **mewajibkan API key** untuk mencari
 kontrak dari slug; tidak ada jalur publik resmi tanpa key, dan bot ini
-tidak scraping/bypass. Key gratis resmi bisa diambil dari endpoint
-instant key OpenSea / developer portal. Tanpa key, tempel alamat kontrak NFT dari
-halaman koleksi OpenSea (bagian detail kontrak) ke field `contract` —
-hasilnya sama persis. Alamat atau URL koleksi juga bisa ditempel
-langsung ke `collection_slug`.
+tidak scraping/bypass. Key resmi bisa diambil dari endpoint instant
+key OpenSea / developer portal. Tanpa key, tempel alamat kontrak NFT
+dari halaman koleksi OpenSea (bagian detail kontrak) ke field
+`contract` — hasilnya sama persis. Alamat atau URL koleksi juga bisa
+ditempel langsung ke `collection_slug`.
 
 Cek drop tanpa key dan tanpa kirim apa pun (read-only):
 
@@ -88,7 +137,7 @@ python3 -m fcfs_mint --config config.json --probe
 ### 3. Dry-run dulu
 
 ```bash
-python3 -m fcfs_mint --config config.json --key-file ~/.fcfs-key --dry-run
+python3 -m fcfs_mint --config config.json --key-file <file-key> --dry-run
 ```
 
 Harus muncul `simulasi eth_call OK`. Kalau mint-nya belum buka,
@@ -101,7 +150,7 @@ kalau ternyata revert juga di jam buka, tidak ada tx yang terkirim
 ### 4. Jalankan beneran
 
 ```bash
-python3 -m fcfs_mint --config config.json --key-file ~/.fcfs-key
+python3 -m fcfs_mint --config config.json --key-file <file-key>
 ```
 
 Ketik `MINT` untuk konfirmasi. Bot menandatangani tx, menunggu jam
@@ -113,17 +162,18 @@ Biarkan terminal tetap terbuka dan komputer tidak sleep.
 Fee diestimasi otomatis dari `eth_feeHistory` (persentil reward diatur
 `priority_percentile`, pengali `fee_multiplier`), fallback base fee +
 `eth_maxPriorityFeePerGas`, lalu `eth_gasPrice` untuk chain lama.
-`max_fee_per_gas_wei` adalah **cap keras**: fee tidak pernah melewatinya,
-termasuk saat speed-up tx pending. Kalau base fee jaringan saja sudah
-di atas cap, bot berhenti. Isi cap yang rela kamu bayar; `0` berarti
-tanpa cap (tidak disarankan di mainnet).
+`max_fee_per_gas_wei` adalah **cap keras**: fee tidak pernah
+melewatinya, termasuk saat speed-up tx pending. Kalau base fee
+jaringan saja sudah di atas cap, bot berhenti. Isi cap yang rela kamu
+bayar; `0` berarti tanpa cap (tidak disarankan di mainnet).
 
 ### 6. Multi-wallet
 
-Isi `key_files` di config (daftar file key burner izin 600) atau ulang
-`--key-file` di CLI. Tiap wallet mint paralel, `quantity` dan batas per
-wallet berlaku untuk masing-masing, satu wallet gagal tidak
-menghentikan yang lain, hasil dilaporkan per wallet.
+Isi `key_files` di config (daftar file key burner izin 600 di luar
+repo) atau ulang `--key-file` di CLI. Tiap wallet mint paralel,
+`quantity` dan batas per wallet berlaku untuk masing-masing, satu
+wallet gagal tidak menghentikan yang lain, hasil dilaporkan per
+wallet. Setiap wallet tetap burner saldo kecil.
 
 ### 7. Watcher
 
@@ -138,7 +188,8 @@ Watcher membaca public drop tiap entri secara read-only tiap
 batas) dan rencana mint-nya. **Mint otomatis hanya kalau
 `watch_auto_mint: true`** kamu set eksplisit (dan key tersedia);
 jalurnya tetap simulasi wajib + cap + cek bahaya + deteksi allowlist.
-Default-nya watcher hanya melaporkan.
+Default-nya watcher hanya melaporkan. Mint otomatis itu opt-in
+berisiko: bot akan mengirim transaksi tanpa kamu lihat saat itu juga.
 
 ### 8. Notifikasi
 
@@ -146,7 +197,9 @@ Hasil mint selalu ditulis terstruktur di log (`hasil mint: ...` dan
 `hasil-json: {...}`). Untuk notifikasi keluar, set env
 `FCFS_WEBHOOK_URL` (diutamakan) atau `webhook_url` di config: bot
 mengirim POST JSON generik berisi status, wallet publik, hash tx,
-block, dan value. Tidak ada key/token di payload.
+block, dan value. Tidak ada key/token di payload. Hanya arahkan
+webhook ke endpoint milikmu sendiri — URL webhook dari config orang
+lain mengirim data hasil mint-mu ke mereka.
 
 ## Field config
 
@@ -174,10 +227,111 @@ block, dan value. Tidak ada key/token di payload.
 | `quantity` | Jumlah mint per wallet (seadrop) |
 | `key_files` | Daftar file key burner untuk multi-wallet |
 | `webhook_url` | URL webhook notifikasi (env `FCFS_WEBHOOK_URL` menang) |
-| `watchlist` | Daftar `{contract|collection_slug, label}` untuk watcher |
+| `watchlist` | Daftar `{contract\|collection_slug, label}` untuk watcher |
 | `watch_interval_seconds` | Interval pantau watcher |
 | `watch_auto_mint` | `true` = watcher boleh mint otomatis; default `false` |
 | `watch_max_rounds` | Batas ronde watcher; 0 = terus |
+
+## Jalur cepat satu perintah (link OpenSea)
+
+Probe + preflight saja (tanpa key, tanpa transaksi):
+
+```
+python3 -m fcfs_mint.quick https://opensea.io/collection/<slug> \
+  --contract 0x... --chain <chain> --address 0x... \
+  --max-value-wei <cap-harga-wei> --max-fee-gwei <cap-gas-gwei>
+```
+
+Cap harga (`--max-value-wei`, 0 = free mint saja) dan cap gas
+(`--max-fee-gwei`) wajib kamu tetapkan sendiri sesuai yang rela kamu
+bayar. Broadcast hanya dengan `--broadcast --yes` sekaligus +
+`--key-file`; tanpa itu dry-run. Tanpa API key OpenSea, slug saja
+tidak bisa di-resolve ke kontrak (API v2 mewajibkan key) — isi
+`--contract`. Preflight mengecek RPC/chain, saldo, fee vs cap, dan
+heartbeat signer daemon (`--need-signer` untuk mewajibkannya).
+
+## FCFS terjadwal (link + jam public)
+
+Satu perintah, watcher menunggu jam buka lalu broadcast `mintPublic`
+tepat waktu. Tanpa `--open`, jam buka dibaca dari public drop.
+
+```
+python3 -m fcfs_mint.schedule https://opensea.io/collection/<slug> \
+  --contract 0x... --chain <chain> --open "<jam-buka>" \
+  --key-file <file-key> --broadcast --yes --log-file hasil.jsonl
+```
+
+Tetapkan sendiri cap harga (`--max-value-wei`) dan cap gas
+(`--max-fee-gwei`) sebelum broadcast; periksa nilai default di
+`--help` dan jangan mengandalkan default untuk mainnet. Default
+tanpa `--broadcast --yes` adalah dry-run. Berhenti tanpa kirim kalau
+harga di atas cap, allowlist-only, sold out, drop selesai, atau
+preflight (saldo/gas/signer) gagal. Hasil + tx hash ditulis sebagai
+JSONL ke `--log-file` dan `hasil-json:` di log. File log hasil masuk
+`.gitignore`; jangan di-commit/di-share karena berisi alamat wallet
+dan riwayat transaksi.
+
+## Mode hide OpenSea (API v2, tanpa browser)
+
+API key dari env `OPENSEA_API_KEY` atau file `opensea-api-key.txt`
+berizin `600` di luar repo (tidak pernah dicetak). Jangan mengetik API
+key di perintah shell — sama seperti private key, itu masuk history.
+
+```
+python3 -m fcfs_mint.hide resolve https://opensea.io/collection/<slug>
+python3 -m fcfs_mint.hide probe <slug>
+python3 -m fcfs_mint.hide mint <slug> --open "<jam-buka>" \
+  --key-file <file-key> --broadcast --yes
+python3 -m fcfs_mint.hide list <slug> --token-id <id> \
+  --price-eth <harga> --duration-min <menit> \
+  --key-file <file-key> --post --yes
+```
+
+`resolve` slug -> kontrak + chain + fee wajib via API v2. `probe`
+menambah baca public drop SeaDrop on-chain. `mint` meneruskan hasil
+resolve ke jalur FCFS terjadwal (tetapkan cap harga/gas sendiri,
+periksa `--help`). `list` membangun order Seaport 1.6 (EIP-712),
+membagi harga ke fee wajib + sisa penjual, mengecek `ownerOf` +
+counter Seaport on-chain, tanda tangan lokal dari key file, lalu POST
+listing ke API. Periksa token, harga, dan durasi listing dua kali
+sebelum `--post` — listing yang terkirim bisa langsung dibeli orang.
+Default semua dry-run: tanpa `--broadcast --yes` / `--post --yes`
+tidak ada transaksi/listing sungguhan, dan tanda tangan dry-run tidak
+dicetak.
+
+## Signer WalletConnect (opsional)
+
+Folder `signer/` berisi signer WalletConnect untuk menyetujui login /
+permintaan tanda tangan dari situs yang kamu buka sendiri:
+
+1. Install dependency persis dari lockfile: `npm ci` di `signer/`
+   pada commit terverifikasi (lihat Verifikasi sumber).
+2. Jalankan signer dengan wallet burner saldo kecil yang sama.
+3. Di situs tujuan, pilih connect wallet → WalletConnect, lalu
+   teruskan URI/QR pairing ke signer.
+4. **Approval manual adalah default:** periksa origin situs, isi
+   pesan/transaksi, harga, dan gas sebelum menyetujui apa pun. Tolak
+   permintaan yang tidak kamu kenali.
+5. Auto-approval/auto-policy hanya opt-in: aktifkan hanya dengan batas
+   harga/gas/origin yang sempit dan kamu pahami, dan matikan setelah
+   selesai. Permintaan yang lolos policy ditandatangani tanpa
+   persetujuan per permintaan.
+6. State sesi signer tersimpan lokal dan setara rahasia: simpan di
+   luar repo dengan izin ketat, jangan di-commit/di-share, dan putus
+   sesi (disconnect/logout) kalau sudah tidak dipakai.
+
+## Ambil API key OpenSea (mode hide)
+
+1. Login OpenSea dengan wallet burner, isi email di profil, klik link
+   verifikasi email. Buka link verifikasi di browser; kalau aplikasi
+   OpenSea di HP menarik link-nya, nonaktifkan aplikasi itu dulu.
+2. Buka Settings → Developer, klik Get Access, isi data yang diminta,
+   submit.
+3. Buat API key, simpan di file izin `600` di luar repo. Key cuma
+   tampil sekali.
+4. API key dipakai mode hide buat baca link slug tanpa browser. Jangan
+   commit/share key; siapa pun yang memegangnya bisa memakai kuota
+   dan identitas API-mu.
 
 ## Tests
 
@@ -200,88 +354,7 @@ watcher, webhook, dan probe read-only.
 - Harga/fee yang berubah di detik terakhir bisa membuat simulasi
   revert; bot berhenti daripada membayar di luar cap kamu.
 
-## Jalur cepat satu perintah (link OpenSea)
+## Lisensi
 
-Probe + preflight saja (tanpa key, tanpa transaksi):
-
-```
-python3 -m fcfs_mint.quick https://opensea.io/collection/<slug> \
-  --contract 0x... --chain ink --address 0x... \
-  --max-value-wei 200000000000000 --max-fee-gwei 5
-```
-
-Cap harga (`--max-value-wei`, 0 = free mint saja) dan cap gas
-(`--max-fee-gwei`) wajib. Broadcast hanya dengan `--broadcast --yes`
-sekaligus + `--key-file`. Tanpa API key OpenSea, slug saja tidak bisa
-di-resolve ke kontrak (API v2 mewajibkan key) — isi `--contract`.
-Preflight mengecek RPC/chain, saldo, fee vs cap, dan heartbeat signer
-daemon (`--need-signer` untuk mewajibkannya).
-
-## FCFS terjadwal (link + jam public)
-
-Satu perintah, watcher menunggu jam buka lalu broadcast `mintPublic`
-tepat waktu. Tanpa `--open`, jam buka dibaca dari public drop.
-
-```
-python3 -m fcfs_mint.schedule https://opensea.io/collection/<slug> \
-  --contract 0x... --chain ink --open "2027-01-01 12:00 WIB" \
-  --key-file ~/.fcfs-key --broadcast --yes --log-file hasil.jsonl
-```
-
-Cap bawaan policy $3 = 0,0017 ETH total harga (`--max-value-wei`
-untuk mengubah), cap gas bawaan 5 gwei (`--max-fee-gwei`). Default
-tanpa `--broadcast --yes` adalah dry-run. Berhenti tanpa kirim kalau
-harga di atas cap, allowlist-only, sold out, drop selesai, atau
-preflight (saldo/gas/signer) gagal. Hasil + tx hash ditulis sebagai
-JSONL ke `--log-file` dan `hasil-json:` di log.
-
-## Mode hide OpenSea (API v2, tanpa browser)
-
-API key dari env `OPENSEA_API_KEY` atau file
-`~/.fcfs-mint-bot/opensea-api-key.txt` (chmod 600, tidak pernah dicetak).
-
-```
-python3 -m fcfs_mint.hide resolve https://opensea.io/collection/<slug>
-python3 -m fcfs_mint.hide probe <slug>
-python3 -m fcfs_mint.hide mint <slug> --open "12:00 WIB" \
-  --key-file ~/.fcfs-key --broadcast --yes
-python3 -m fcfs_mint.hide list <slug> --token-id 5500 \
-  --price-eth 0.00004199 --duration-min 15 \
-  --key-file ~/.fcfs-key --post --yes
-```
-
-`resolve` slug -> kontrak + chain + fee wajib via API v2. `probe`
-menambah baca public drop SeaDrop on-chain. `mint` meneruskan hasil
-resolve ke jalur FCFS terjadwal (cap policy $3 bawaan). `list`
-membangun order Seaport 1.6 (EIP-712), membagi harga ke fee wajib +
-sisa penjual, mengecek `ownerOf` + counter Seaport on-chain, tanda
-tangan lokal dari key file, lalu POST listing ke API. Default semua
-dry-run: tanpa `--broadcast --yes` / `--post --yes` tidak ada
-transaksi/listing sungguhan, dan tanda tangan dry-run tidak dicetak.
-
-## Login OpenSea pakai wallet agent + login cepat
-
-1. Buka OpenSea, pilih connect wallet -> WalletConnect, QR muncul.
-2. QR/URI WalletConnect ditangkap signer wallet agent (bukan discan HP), signer pairing dan tanda tangan login SIWE.
-3. Sesi WalletConnect disimpan persisten, jadi login berikutnya restore sesi tanpa pairing ulang.
-4. Signer jalan sebagai daemon + watchdog, auto-approval hanya untuk transaksi di bawah cap harga/gas yang diatur.
-5. Jangan logout akun OpenSea-nya kalau mau tetap cepat.
-
-## Step ambil API key OpenSea (mode hide)
-
-1. Login OpenSea, isi email di profil, klik link verifikasi email.
-2. Catatan kecil: verifikasi email gak bisa kalau ada aplikasi OpenSea di HP, link-nya ketarik ke aplikasi. Buka link-nya di browser, atau hapus/nonaktifkan aplikasi OpenSea dulu.
-3. Buka Settings -> Developer, klik Get Access, isi nama organisasi, website/GitHub, kategori penggunaan, submit.
-4. Buat API key, simpan aman di file izin 600 di luar repo. Key cuma tampil sekali.
-5. API key dipakai mode hide buat baca link slug tanpa browser. Key tidak ikut di-share ke repo.
-
-## Panduan daftar akun OpenSea pakai wallet agent
-
-1. Siapkan wallet agent dan signer WalletConnect-nya jalan.
-2. Buka opensea.io, klik Sign in, pilih WalletConnect, QR muncul.
-3. QR/URI ditangkap signer, pairing disetujui, signer tanda tangan login.
-4. Wallet yang belum punya akun akan diminta buat username, centang Terms/Privacy, klik Continue.
-5. Akun jadi terikat ke wallet agent. Isi email di profil buat verifikasi dan API key.
-6. Jangan logout, sesi persisten signer bikin login berikutnya cepat.
-
-Kode signer login cepat ada di folder `signer/` (wc-signer, wc-storage, gate, auto-policy, signerctl).
+MIT — lihat `LICENSE`. Pakai atas risiko sendiri; tidak ada jaminan
+mint berhasil atau dana kembali.

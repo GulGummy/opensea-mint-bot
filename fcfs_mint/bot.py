@@ -2,8 +2,8 @@
 -> pantau receipt -> speed-up kalau pending -> berhenti kalau revert."""
 import time
 
-from .config import build_generic_calldata
-from .gas import GasError, estimate_fees
+from .config import build_generic_calldata, check_calldata_safety
+from .gas import GasError, check_total_fee_cap, estimate_fees
 from .notify import notify_result
 from .rpc import RpcError, hex_to_int
 from .seadrop import prepare_seadrop_mint
@@ -49,7 +49,7 @@ class MintBot:
         if cfg.mode == "seadrop":
             to, data, value, open_ts, _drop = prepare_seadrop_mint(
                 cfg, self.rpc, self.sender, log=self.log,
-                fetcher=self.fetcher)
+                fetcher=self.fetcher, now=self.now())
             return to, data, value, open_ts
         data = build_generic_calldata(cfg)
         return cfg.contract, data, cfg.value_wei, cfg.open_timestamp
@@ -79,6 +79,11 @@ class MintBot:
         except RpcError as err:
             raise MintError("estimasi gas gagal: %s"
                             % decode_revert(err)) from err
+        if est <= 0:
+            raise MintError("estimasi gas dari RPC tidak valid (%d); "
+                            "berhenti" % est)
+        # Estimasi raksasa dari RPC berbohong tertangkap cap total fee
+        # di sign()/run() sebelum tanda tangan apa pun dibuat.
         return int(est * 1.2) + 5000  # margin 20% + buffer
 
     def fees(self, bump: float = 1.0):
@@ -93,9 +98,46 @@ class MintBot:
         return fees
 
     def sign(self, to, data, value, nonce, gas_limit, bump=1.0) -> bytes:
+        # Gerbang terakhir sebelum tanda tangan: calldata aman, value
+        # dalam cap, dan gas_limit * maxFeePerGas dalam cap total fee.
+        check_calldata_safety(data, value, self.cfg.max_value_wei)
         priority, max_fee = self.fees(bump)
+        try:
+            check_total_fee_cap(self.cfg, gas_limit, max_fee)
+        except GasError as err:
+            raise MintError(str(err)) from err
         return sign_eip1559(self.key, self.cfg.chain_id, nonce, priority,
                             max_fee, gas_limit, to, value, data)
+
+    def summary_lines(self, to, data, value, gas_limit, max_fee):
+        """Ringkasan tujuan sebelum sign/broadcast (bukan buta)."""
+        cfg = self.cfg
+        function = (cfg.function_signature if cfg.mode == "generic"
+                    else "mintPublic(address,address,address,uint256)")
+        total_fee = gas_limit * max_fee
+        lines = [
+            "ringkasan mint: chain %d, mode %s" % (cfg.chain_id, cfg.mode),
+            "  pengirim %s" % self.sender,
+            "  kontrak tujuan %s" % to,
+            "  fungsi %s selector 0x%s"
+            % (function, data[:4].hex() if len(data) >= 4 else "-"),
+            "  value %d wei (cap max_value_wei %d wei)"
+            % (value, cfg.max_value_wei),
+            "  gas_limit %d, maxFeePerGas %d wei (cap per-gas %s)"
+            % (gas_limit, max_fee,
+               ("%d wei" % cfg.max_fee_per_gas_wei)
+               if cfg.max_fee_per_gas_wei else "tidak diisi"),
+            "  total fee terburuk %d wei (cap max_total_fee_wei %d wei)"
+            % (total_fee, cfg.max_total_fee_wei),
+            "  pengeluaran terburuk value+fee %d wei"
+            % (value + total_fee),
+        ]
+        if cfg.mode == "seadrop":
+            lines.append(
+                "  NFT %s, quantity %d/wallet, fee_recipient %s"
+                % (cfg.contract or cfg.collection_slug, cfg.quantity,
+                   cfg.fee_recipient))
+        return lines
 
     # --- eksekusi ------------------------------------------------------
     def run(self, dry_run=False, skip_simulation_before_open=False):
@@ -105,6 +147,7 @@ class MintBot:
             raise MintError("chain_id RPC %d != config %d; berhenti"
                             % (chain, cfg.chain_id))
         to, data, value, open_ts = self.prepare()
+        check_calldata_safety(data, value, cfg.max_value_wei)
         self.log("pengirim %s -> %s value %d wei" % (self.sender, to, value))
 
         before_open = open_ts is not None and self.now() < open_ts
@@ -116,6 +159,19 @@ class MintBot:
         gas_limit = self.estimate_gas(to, data, value) \
             if not (before_open and skip_simulation_before_open) \
             else (cfg.gas_limit or 300000)
+        # Fee + cap total dicek dan diringkas sebelum sign; dry-run
+        # pun melaporkan pelanggaran cap (tanpa menandatangani).
+        _priority, max_fee = self.fees()
+        for line in self.summary_lines(to, data, value, gas_limit,
+                                       max_fee):
+            self.log(line)
+        try:
+            check_total_fee_cap(cfg, gas_limit, max_fee)
+        except GasError as err:
+            if not dry_run:
+                raise MintError(str(err)) from err
+            self.log("peringatan dry-run: %s (broadcast akan ditolak)"
+                     % err)
         if dry_run:
             self.log("dry-run selesai: tidak ada transaksi dikirim")
             result = {"status": "dry-run", "wallet": self.sender,

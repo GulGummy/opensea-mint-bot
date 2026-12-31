@@ -1,1 +1,12 @@
-{"name":"agent-wallet","version":"1.0.0","private":true,"dependencies":{"ethers":"^6","@walletconnect/sign-client":"^2","global-agent":"^3"}}
+{
+  "name": "agent-wallet",
+  "version": "1.0.0",
+  "private": true,
+  "description": "WalletConnect signer with one-time approval gates and opt-in dissected auto-policy for OpenSea",
+  "engines": { "node": ">=18" },
+  "dependencies": {
+    "@walletconnect/sign-client": "2.26.2",
+    "ethers": "6.18.0",
+    "global-agent": "3.0.0"
+  }
+}

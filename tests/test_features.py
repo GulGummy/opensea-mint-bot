@@ -179,7 +179,7 @@ class SlugFallback(unittest.TestCase):
 
 class Probe(unittest.TestCase):
     def test_probe_read_only(self):
-        rpc = MockRpc(public_drop=(10 ** 16, 1000, 2000, 5, 1000, 1))
+        rpc = MockRpc(public_drop=(10 ** 16, 1000, 4102444800, 5, 1000, 1))
         result = probe_drop(seadrop_cfg(), rpc)
         self.assertTrue(result["public_drop"]["configured"])
         self.assertEqual(result["public_drop"]["mint_price_wei"], 10 ** 16)
@@ -188,7 +188,7 @@ class Probe(unittest.TestCase):
 
 
 class WatcherFlow(unittest.TestCase):
-    DROP = (10 ** 16, 1000, 2000, 5, 1000, 1)
+    DROP = (10 ** 16, 1000, 4102444800, 5, 1000, 1)
 
     def watch_cfg(self, **kw):
         base = dict(watchlist=[{"contract": NFT, "label": "contoh"}],
@@ -213,7 +213,7 @@ class WatcherFlow(unittest.TestCase):
                           log=lambda m: None, now=lambda: 1500.0,
                           sleep=lambda s: None)
         watcher.poll_once()
-        rpc.public_drop = (2 * 10 ** 16, 1000, 2000, 5, 1000, 1)
+        rpc.public_drop = (2 * 10 ** 16, 1000, 4102444800, 5, 1000, 1)
         events = watcher.poll_once()
         self.assertTrue(any("mint_price_wei" in c
                             for c in events[0]["changes"]))

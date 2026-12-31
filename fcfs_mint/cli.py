@@ -6,12 +6,16 @@ import argparse
 import json
 import sys
 
+from urllib.parse import urlsplit
+
+from .abi import selector
 from .bot import MintBot, MintError
 from .config import ConfigError, SafetyError, load_config
-from .keys import load_private_key
+from .keys import load_private_key, reject_duplicate_keys
 from .multi import run_multi
 from .rpc import RpcClient, RpcError, hex_to_int
-from .seadrop import SeaDropError, probe_drop
+from .seadrop import SeaDropError, probe_drop, seadrop_target_status
+from .secp256k1 import private_to_address
 from .watcher import Watcher
 
 
@@ -21,11 +25,101 @@ def _load_keys(cfg, key_file_args):
     laporan saja)."""
     paths = list(key_file_args) or list(cfg.key_files)
     if paths:
-        return [load_private_key(p) for p in paths]
+        # Key sama dari file berbeda ditolak di sini juga.
+        return reject_duplicate_keys(
+            [load_private_key(p) for p in paths])
     try:
         return [load_private_key("")]
     except ValueError:
         return []
+
+
+def _cap_lines(cfg):
+    return [
+        "  cap value max_value_wei %d wei" % cfg.max_value_wei,
+        "  cap fee per gas %s" % (
+            "%d wei" % cfg.max_fee_per_gas_wei
+            if cfg.max_fee_per_gas_wei else "tidak diisi"),
+        "  cap total fee max_total_fee_wei %d wei "
+        "(gas_limit * maxFeePerGas tidak boleh lewat; wajib > 0 "
+        "untuk broadcast)" % cfg.max_total_fee_wei,
+    ]
+
+
+def confirmation_summary(cfg, keys, rpc_factory):
+    """Ringkasan tujuan SEBELUM ketik MINT: kontrak, fungsi/selector,
+    value, cap value+fee, chain. Bukan konfirmasi buta. Untuk SeaDrop
+    value dibaca read-only dari public drop (probe); gagal probe =
+    berhenti, bukan lanjut buta."""
+    lines = [
+        "ringkasan konfirmasi mint:",
+        "  mode %s, chain %d, RPC host %s"
+        % (cfg.mode, cfg.chain_id, urlsplit(cfg.rpc_url).hostname),
+        "  wallet pengirim: %s"
+        % ", ".join(private_to_address(k) for k in keys),
+    ]
+    if cfg.mode == "generic":
+        lines += [
+            "  kontrak tujuan %s" % cfg.contract,
+            "  fungsi %s selector 0x%s"
+            % (cfg.function_signature,
+               selector(cfg.function_signature).hex()),
+            "  value %d wei per wallet" % cfg.value_wei,
+        ]
+    else:
+        probe = probe_drop(cfg, rpc_factory())
+        drop = probe["public_drop"]
+        status = seadrop_target_status(cfg)
+        lines += [
+            "  kontrak tujuan (SeaDrop) %s (%s)"
+            % (cfg.seadrop_contract,
+               "dikenal" if status["seadrop_known"] else
+               "TIDAK dikenal, flag allow_unverified eksplisit"),
+            "  kontrak NFT %s (punya code: %s)"
+            % (probe["nft_contract"], probe["nft_has_code"]),
+            "  fungsi mintPublic(address,address,address,uint256) "
+            "selector 0x%s" % selector(
+                "mintPublic(address,address,address,uint256)").hex(),
+            "  fee_recipient %s (%s)"
+            % (cfg.fee_recipient,
+               "dikenal" if status["fee_recipient_known"] else
+               "TIDAK dikenal, flag allow_unverified eksplisit"),
+            "  quantity %d/wallet, harga %d wei/item, value total "
+            "%d wei per wallet"
+            % (cfg.quantity, drop["mint_price_wei"],
+               drop["mint_price_wei"] * cfg.quantity),
+            "  drop mulai %d, selesai %d, maks %d/wallet, "
+            "terkonfigurasi %s"
+            % (drop["start_time"], drop["end_time"],
+               drop["max_per_wallet"], drop["configured"]),
+            "  jumlah sudah dimint wallet: dicek saat prepare per "
+            "wallet (getMintStats); kalau tidak bisa dicek akan "
+            "dinyatakan di log sebelum broadcast",
+        ]
+    lines += _cap_lines(cfg)
+    return lines
+
+
+def watch_confirmation_summary(cfg, keys):
+    lines = [
+        "ringkasan konfirmasi watcher auto-mint:",
+        "  chain %d, RPC host %s, quantity %d/wallet"
+        % (cfg.chain_id, urlsplit(cfg.rpc_url).hostname, cfg.quantity),
+        "  wallet pengirim: %s"
+        % (", ".join(private_to_address(k) for k in keys) or "(tidak ada)"),
+        "  fungsi mintPublic(address,address,address,uint256) "
+        "selector 0x%s" % selector(
+            "mintPublic(address,address,address,uint256)").hex(),
+        "  kontrak SeaDrop %s, fee_recipient %s"
+        % (cfg.seadrop_contract, cfg.fee_recipient),
+        "  watchlist: %s" % ", ".join(
+            str(e.get("label") or e.get("contract")
+                or e.get("collection_slug")) for e in cfg.watchlist),
+        "  batas retry auto-mint per entri: %d percobaan"
+        % cfg.watch_max_mint_attempts,
+    ]
+    lines += _cap_lines(cfg)
+    return lines
 
 
 def main(argv=None) -> int:
@@ -73,7 +167,15 @@ def main(argv=None) -> int:
             else:
                 code = rpc.call("eth_getCode", [cfg.contract, "latest"])
                 result = {"contract": cfg.contract,
-                          "has_code": bool(code and code != "0x")}
+                          "has_code": bool(code and code != "0x"),
+                          "function_signature": cfg.function_signature,
+                          "selector": "0x" + selector(
+                              cfg.function_signature).hex(),
+                          "value_wei": cfg.value_wei,
+                          "max_value_wei": cfg.max_value_wei,
+                          "max_fee_per_gas_wei":
+                              cfg.max_fee_per_gas_wei,
+                          "max_total_fee_wei": cfg.max_total_fee_wei}
             result["chain_id_rpc"] = chain
             result["chain_id_config"] = cfg.chain_id
         except (SeaDropError, SafetyError, RpcError) as err:
@@ -92,6 +194,9 @@ def main(argv=None) -> int:
         if not cfg.watchlist:
             print("gagal: watchlist di config kosong", file=sys.stderr)
             return 2
+        if cfg.watch_auto_mint and not args.dry_run:
+            for line in watch_confirmation_summary(cfg, keys):
+                print(line)
         if cfg.watch_auto_mint and not args.dry_run and not args.yes:
             answer = input("watch_auto_mint aktif. Ketik MINT untuk "
                            "mengizinkan mint otomatis: ")
@@ -110,6 +215,13 @@ def main(argv=None) -> int:
         return 2
     print("mode %s, chain %d, %d wallet" % (cfg.mode, cfg.chain_id,
                                             len(keys)))
+    try:
+        for line in confirmation_summary(cfg, keys, rpc_factory):
+            print(line)
+    except (SeaDropError, SafetyError, RpcError, ValueError) as err:
+        print("berhenti: ringkasan konfirmasi gagal dibaca (%s); "
+              "tidak lanjut konfirmasi buta" % err, file=sys.stderr)
+        return 1
     if not args.dry_run and not args.yes:
         answer = input("Ketik MINT untuk broadcast saat jam buka: ")
         if answer.strip() != "MINT":

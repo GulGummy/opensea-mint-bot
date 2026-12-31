@@ -62,6 +62,8 @@ class MockRpc:
                                                + b"sold out" + b"\x00" * 24
                                                ).hex())
             return "0x"
+        if method == "eth_getCode":
+            return "0x60006000"
         if method == "eth_estimateGas":
             return hex(100000)
         if method == "eth_getBlockByNumber":
@@ -198,7 +200,7 @@ class GenericFlow(unittest.TestCase):
 class SeaDropFlow(unittest.TestCase):
     # harga 0.01 ETH, mulai 1000, selesai 2000, maks 5, fee 1000 bps,
     # restrict fee recipients = 1
-    DROP = (10**16, 1000, 2000, 5, 1000, 1)
+    DROP = (10**16, 1000, 4102444800, 5, 1000, 1)
 
     def test_prepare_public_drop(self):
         rpc = MockRpc(public_drop=self.DROP)

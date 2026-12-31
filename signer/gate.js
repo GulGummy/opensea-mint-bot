@@ -1,7 +1,7 @@
 // Approval gates shared by signer-server.js, wc-signer.js and the CLIs
 // (sign.js, solana-signer.js). Every approval is a one-time JSON file in
 // WALLET_APPROVAL_DIR (default ~/.agent-wallet/approvals, mode 0700;
-// approval files must be reexampler, owner-owned, mode 0600, no symlinks),
+// approval files must be regular, owner-owned, mode 0600, no symlinks),
 // bound to the exact
 // request AND the requesting origin, must carry expiresAt (epoch ms, max
 // 15 min ahead), and is claimed atomically by rename only after it
@@ -29,6 +29,11 @@
 //                       origin stop spelling/userinfo tricks and approval
 //                       consumption by a different origin, not impersonation
 //                       of an allowlisted origin by a URI you paste yourself.
+// Auto-approval (auto-policy.js) is default OFF: it needs an explicit
+// operator policy file plus full dissection of recipients/token/price;
+// a self-claimed WalletConnect origin alone never enables it, and
+// personal_sign/SIWE is never auto-approved. Everything else falls
+// back to the one-time manual approvals above.
 // Origin values: browser Origin header, WalletConnect peer url, 'cli' for
 // the local CLIs, 'local' for local tools without an Origin header.
 // Absolute value cap: a tx value above AGENT_WALLET_MAX_VALUE_WEI (default
@@ -48,7 +53,7 @@ function ensureDir() {
   if (st.mode & 0o077) fs.chmodSync(DIR, 0o700);
   return DIR;
 }
-function safeRead(name) { // reexampler, owner-owned, 0600, no symlink
+function safeRead(name) { // regular, owner-owned, 0600, no symlink
   ensureDir();
   const src = path.join(DIR, name), st = fs.lstatSync(src);
   if (st.isSymbolicLink() || !st.isFile()) throw new Error('STOP file approval bukan file asli: ' + name);
@@ -191,14 +196,14 @@ function checkWcSession(url) {
   return need('approve-wc.json', 'sesi WalletConnect origin=' + origin, ap => checkOrigin(ap, origin, 'sesi WalletConnect'));
 }
 // --- transaction (+ contract-check danger binding, gas cap) ---
-function checkTx(tx, chainId, origin) {
+function checkTx(tx, chainId, origin, opts) {
   const norm = validate.validateTx(tx); // target non-zero, data hex genap, deploy ditolak
   const value = norm.value;
   checkValueCap(value); // policy ceiling first: approval cannot override it
   const gasReq = tx.gas != null ? BigInt(tx.gas) : (tx.gasLimit != null ? BigInt(tx.gasLimit) : null);
   const feeReq = tx.maxFeePerGas != null ? BigInt(tx.maxFeePerGas) : (tx.gasPrice != null ? BigInt(tx.gasPrice) : null);
   const cc = require('./contract-check').check(tx);
-  if (!cc.tooDeep && !cc.undecodable) { const auto = require('./auto-policy').matchTx(tx, chainId, origin); if (auto) return { ...auto, cc }; }
+  if (!cc.tooDeep && !cc.undecodable) { const auto = require('./auto-policy').matchTx(tx, chainId, origin, opts && opts.walletAddress); if (auto) return { ...auto, cc }; }
   let maxGas, maxFeePerGas, maxTotalFee;
   const ap = need('approve.json', 'tx ' + tx.to + ' value ' + value + ' origin=' + origin, a => {
     checkOrigin(a, origin, 'tx');

@@ -4,13 +4,18 @@
   "mode": "seadrop",
   "max_value_wei": 50000000000000000,
   "max_fee_per_gas_wei": 50000000000,
+  "max_total_fee_wei": 20000000000000000,
   "quantity": 1,
-  "key_files": ["~/.fcfs-key-1", "~/.fcfs-key-2"],
+  "opensea_api_key_env": "OPENSEA_API_KEY",
+  "webhook_url_env": "FCFS_WEBHOOK_URL",
+  "allow_local_webhook": false,
+  "key_files": ["~/burner-1.key", "~/burner-2.key"],
   "watchlist": [
     {"contract": "0x0000000000000000000000000000000000000000", "label": "contoh-drop"},
     {"collection_slug": "contoh-koleksi", "label": "contoh-slug-butuh-api-key"}
   ],
   "watch_interval_seconds": 60,
   "watch_auto_mint": false,
-  "watch_max_rounds": 0
+  "watch_max_rounds": 0,
+  "watch_max_mint_attempts": 3
 }

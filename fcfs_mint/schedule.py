@@ -4,10 +4,10 @@ jam buka -> broadcast mintPublic tepat waktu.
 Satu perintah:
   python3 -m fcfs_mint.schedule https://opensea.io/collection/<slug> \
       --contract 0x... --chain ink --open "2027-01-01 12:00 WIB" \
-      --key-file ~/.fcfs-key --broadcast --yes
+      --key-file ~/burner.key --broadcast --yes
 
 Tanpa --open, jam buka dibaca dari public drop SeaDrop (start_time).
-Cap policy bawaan $3 = 0,0017 ETH total harga; --max-value-wei untuk
+Cap bawaan 0,0017 ETH total harga; --max-value-wei untuk
 mengubah. Default dry-run: watcher + preflight + rencana, tanpa kirim.
 Broadcast hanya --broadcast DAN --yes sekaligus.
 
@@ -34,7 +34,7 @@ from .rpc import RpcClient, RpcError, hex_to_int
 from .seadrop import SeaDropError, probe_drop
 from .secp256k1 import private_to_address
 
-CAP_POLICY_WEI = 1_700_000_000_000_000  # $3 policy
+DEFAULT_MAX_VALUE_WEI = 1_700_000_000_000_000  # cap bawaan konservatif
 WIB = timezone(timedelta(hours=7))
 _TZ = {"WIB": 7, "WITA": 8, "WIT": 9, "UTC": 0, "GMT": 0}
 
@@ -96,6 +96,14 @@ def check_drop(plan, probe, cfg, now, rpc=None):
                 % (plan["total_harga_wei"], cfg.max_value_wei))
     if drop["end_time"] and now > drop["end_time"]:
         return "drop sudah selesai; berhenti"
+    if probe.get("nft_has_code") is False:
+        return "kontrak NFT tidak punya code; berhenti"
+    if probe.get("seadrop_known") is False and not probe.get(
+            "allow_unverified_seadrop_contract"):
+        return "seadrop_contract tidak dikenal; berhenti"
+    if probe.get("fee_recipient_known") is False and not probe.get(
+            "allow_unverified_fee_recipient"):
+        return "fee_recipient tidak dikenal; berhenti"
     if rpc is not None:
         total, max_supply = supply_state(rpc, probe["nft_contract"])
         if total is not None and max_supply and total >= max_supply:
@@ -124,7 +132,7 @@ def log_result(path, result):
     line = json.dumps(result, sort_keys=True)
     print("hasil-json: %s" % line)
     if path:
-        with open(path, "a", encoding="utf-8") as fh:
+        with open(os.path.expanduser(path), "a", encoding="utf-8") as fh:
             fh.write(line + "\n")
 
 
@@ -142,9 +150,11 @@ def main(argv=None, rpc_factory=None, fetcher=None, now=time.time,
                    help='jam public: "2027-01-01 12:00 WIB", "12:00 WIB", '
                         "ISO, atau epoch; kosong = dari drop")
     p.add_argument("--quantity", type=int, default=1)
-    p.add_argument("--max-value-wei", type=int, default=CAP_POLICY_WEI,
-                   help="cap total harga (bawaan policy $3 = 0,0017 ETH)")
+    p.add_argument("--max-value-wei", type=int, default=DEFAULT_MAX_VALUE_WEI,
+                   help="cap total harga (bawaan 0,0017 ETH)")
     p.add_argument("--max-fee-gwei", type=float, default=5)
+    p.add_argument("--max-total-fee-wei", type=int, default=None,
+                   help="cap total fee wei (bawaan 0,01 ETH)")
     p.add_argument("--address", default="")
     p.add_argument("--key-file", default="")
     p.add_argument("--heartbeat", default="")
@@ -157,11 +167,12 @@ def main(argv=None, rpc_factory=None, fetcher=None, now=time.time,
     if args.broadcast and not args.yes:
         print("berhenti: --broadcast butuh --yes", file=sys.stderr)
         return 2
-    parsed = parse_opensea_link(args.link)
     try:
+        parsed = parse_opensea_link(args.link)
         cfg = build_config(parsed, args.chain, args.contract, args.rpc_url,
                            args.quantity, args.max_value_wei,
-                           int(args.max_fee_gwei * 1e9))
+                           int(args.max_fee_gwei * 1e9),
+                           max_total_fee_wei=args.max_total_fee_wei)
         open_ts = parse_open_time(args.open, now=now())
     except (SeaDropError, SafetyError, ValueError) as err:
         print("berhenti: %s" % err, file=sys.stderr)

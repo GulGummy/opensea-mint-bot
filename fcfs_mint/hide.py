@@ -8,38 +8,43 @@
 
   # mint FCFS terjadwal dari slug (dry-run kecuali --broadcast --yes)
   python3 -m fcfs_mint.hide mint <slug> --open "12:00 WIB" \
-      --key-file ~/.fcfs-key --broadcast --yes
+      --key-file ~/burner.key --broadcast --yes
 
   # listing Seaport via API (dry-run kecuali --post --yes)
-  python3 -m fcfs_mint.hide list <slug> --token-id 5500 \
+  python3 -m fcfs_mint.hide list <slug> --token-id 123 \
       --price-eth 0.00004199 --duration-min 15 \
-      --key-file ~/.fcfs-key --post --yes
+      --key-file ~/burner.key --post --yes
 
 API key dibaca dari --api-key-file (bawaan
 ~/.fcfs-mint-bot/opensea-api-key.txt, izin 600) atau env
 OPENSEA_API_KEY. Key tidak pernah dicetak/commit. Tanpa flag
 --broadcast/--post + --yes tidak ada transaksi/listing sungguhan;
-dry-run listing hanya membangun + menandatangani typed-data lokal
-(tanda tangan penuh tidak dicetak) dan mengecek kepemilikan on-chain.
+dry-run listing hanya membangun parameter order dan mengecek
+kepemilikan + approval conduit on-chain; TIDAK menandatangani order
+dan tidak POST. Listing menegakkan cap harga min/max, durasi maksimum,
+--contract wajib cocok kontrak slug, dan approval conduit
+(isApprovedForAll ke operator conduit) wajib sudah ada — bot tidak
+mengirim setApprovalForAll sendiri.
 """
 import argparse
 import json
 import os
 import secrets
-import stat
+import re
 import sys
 import time
 import urllib.error
 import urllib.request
 from decimal import Decimal
+from urllib.parse import quote
 
 from . import schedule as schedule_mod
 from .abi import decode_address_word, decode_words, encode_call
-from .config import Config, SafetyError
+from .config import Config, SafetyError, validate_slug
 from .keccak import keccak256
-from .keys import load_private_key
+from .keys import load_private_key, read_secret_file
 from .quick import CHAINS, parse_opensea_link, resolve_chain
-from .rpc import RpcClient, RpcError
+from .rpc import RpcClient, RpcError, no_redirect_opener
 from .seadrop import SeaDropError, probe_drop
 from .secp256k1 import private_to_address, sign_hash
 
@@ -49,6 +54,16 @@ SEAPORT = "0x0000000000000068F116a894984e2DB1123eB395"  # Seaport 1.6
 # sekali per koleksi (setApprovalForAll). Bisa diganti --conduit-key.
 OPENSEA_CONDUIT_KEY = ("0x0000007b02230091a7ed01230072f7006a004d60a8"
                        "d4e71d599b8104250f0000")
+# Operator conduit OpenSea untuk conduit key standar di atas; untuk
+# conduit key lain operator dibaca dari ConduitController on-chain.
+OPENSEA_CONDUIT_OPERATOR = "0x1E0049783F008A0085193E00003D00cd54003c71"
+CONDUIT_CONTROLLER = "0x00000000F9490004C11Cef243f5400493c00Ad63"
+# Batas keras listing: durasi maksimum absolut 30 hari; harga maksimum
+# bawaan 1 ETH (naikkan eksplisit --max-price-wei bila memang perlu).
+MAX_LISTING_DURATION_MIN = 30 * 24 * 60
+DEFAULT_MAX_PRICE_WEI = 10 ** 18
+_ADDR_RE = re.compile(r"^0x[0-9a-fA-F]{40}$")
+_CHAIN_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 ZERO = "0x" + "0" * 40
 ZERO32 = "0x" + "0" * 64
 DEFAULT_API_KEY_FILE = "~/.fcfs-mint-bot/opensea-api-key.txt"
@@ -59,23 +74,21 @@ class HideError(ValueError):
 
 
 def load_api_key(path=""):
-    """Env OPENSEA_API_KEY dulu, lalu file (izin ketat, isi tidak dicetak)."""
+    """Env OPENSEA_API_KEY dulu, lalu file (bukan symlink, milik user
+    saat ini, izin persis 600; isi tidak pernah dicetak)."""
     env = os.environ.get("OPENSEA_API_KEY", "").strip()
     if env:
         return env
-    path = os.path.expanduser(path or DEFAULT_API_KEY_FILE)
+    expanded = os.path.expanduser(path or DEFAULT_API_KEY_FILE)
     try:
-        st = os.stat(path)
-    except OSError:
+        key = read_secret_file(expanded, "API key").strip()
+    except FileNotFoundError:
         raise HideError("API key tidak ditemukan: set env OPENSEA_API_KEY "
-                        "atau simpan di %s (chmod 600)" % path)
-    if os.name == "posix" and stat.S_IMODE(st.st_mode) & 0o077:
-        raise HideError("file API key %s izinnya terlalu terbuka; "
-                        "chmod 600 dulu" % path)
-    with open(path, encoding="utf-8") as fh:
-        key = fh.read().strip()
+                        "atau simpan di %s (chmod 600)" % expanded)
+    except PermissionError as err:
+        raise HideError(str(err)) from err
     if not key:
-        raise HideError("file API key %s kosong" % path)
+        raise HideError("file API key %s kosong" % expanded)
     return key
 
 
@@ -94,8 +107,9 @@ class OpenSeaClient:
         req = urllib.request.Request(url, data=data, method=method,
                                      headers=headers)
         try:
-            with urllib.request.urlopen(req, timeout=20) as resp:
-                return resp.status, json.loads(resp.read().decode() or "{}")
+            with no_redirect_opener().open(req, timeout=20) as resp:
+                raw = resp.read(1024 * 1024)
+                return resp.status, json.loads(raw.decode() or "{}")
         except urllib.error.HTTPError as err:
             raw = err.read().decode(errors="replace")
             try:
@@ -118,21 +132,31 @@ class OpenSeaClient:
         return payload
 
     def get_collection(self, slug):
-        return self.call("GET", "/collections/%s" % slug)
+        slug = validate_slug(slug)
+        return self.call("GET", "/collections/%s" % quote(slug, safe="-_"))
 
     def post_listing(self, chain, body):
-        return self.call("POST", "/orders/%s/seaport/listings" % chain, body)
+        if not _CHAIN_RE.match(chain or ""):
+            raise HideError("nama chain tidak valid: %r" % chain)
+        return self.call("POST", "/orders/%s/seaport/listings"
+                         % quote(chain, safe="-"), body)
 
 
 def resolve_collection(client, slug):
     """Slug -> {slug, contract, chain, chain_id, fees:[{bps,recipient,required}]}"""
-    slug = parse_opensea_link(slug).get("slug") or slug.strip("/")
+    try:
+        slug = parse_opensea_link(slug).get("slug") or ""
+    except SafetyError as err:
+        raise HideError(str(err)) from err
     if not slug:
-        raise HideError("slug kosong")
+        raise HideError("slug kosong/tidak valid")
+    slug = validate_slug(slug)
     payload = client.get_collection(slug)
     contracts = payload.get("contracts") or []
     if not contracts or not contracts[0].get("address"):
         raise HideError("kontrak untuk slug %r tidak ditemukan di API" % slug)
+    if not _ADDR_RE.match(contracts[0]["address"] or ""):
+        raise HideError("alamat kontrak dari API tidak valid")
     chain = (contracts[0].get("chain") or "").lower()
     if chain not in CHAINS:
         raise HideError("chain %r dari API tidak dikenal bot ini "
@@ -140,9 +164,17 @@ def resolve_collection(client, slug):
     fees = []
     for fee in payload.get("fees") or []:
         # API: fee dalam persen (1.0 = 1%); simpan basis points bulat.
-        fees.append({"bps": int(round(float(fee.get("fee", 0)) * 100)),
-                     "recipient": fee.get("recipient", ""),
+        bps = int(round(float(fee.get("fee", 0)) * 100))
+        recipient = fee.get("recipient", "")
+        if not (0 <= bps <= 10000):
+            raise HideError("fee API di luar rentang: %d bps" % bps)
+        if bps and fee.get("required") and not _ADDR_RE.match(
+                recipient or ""):
+            raise HideError("recipient fee wajib dari API tidak valid")
+        fees.append({"bps": bps, "recipient": recipient,
                      "required": bool(fee.get("required"))})
+    if sum(f["bps"] for f in fees if f["required"]) >= 10000:
+        raise HideError("total fee wajib API >= 100% harga; ditolak")
     return {"slug": payload.get("collection") or slug,
             "name": payload.get("name") or "",
             "contract": contracts[0]["address"],
@@ -224,10 +256,21 @@ def build_listing_params(offerer, nft_contract, token_id, price_wei, fees,
     + sisa ke penjual. Total consideration selalu = price_wei."""
     if price_wei <= 0:
         raise HideError("harga listing harus > 0 wei")
+    if not _ADDR_RE.match(offerer or "") or not _ADDR_RE.match(
+            nft_contract or ""):
+        raise HideError("alamat offerer/kontrak NFT tidak valid")
+    if end_time <= start_time:
+        raise HideError("durasi listing harus positif")
+    if end_time - start_time > MAX_LISTING_DURATION_MIN * 60:
+        raise HideError(
+            "durasi listing melebihi maksimum %d menit (30 hari); "
+            "ditolak" % MAX_LISTING_DURATION_MIN)
     consideration, fee_total = [], 0
     for fee in fees:
         if not fee.get("required"):
             continue
+        if not _ADDR_RE.match(fee.get("recipient") or ""):
+            raise HideError("recipient fee listing tidak valid")
         amount = price_wei * int(fee["bps"]) // 10000
         if amount:
             consideration.append({
@@ -295,6 +338,49 @@ def is_approved_for_all(rpc, nft_contract, owner, operator):
     return bool(words and words[0])
 
 
+def conduit_operator(rpc, conduit_key=OPENSEA_CONDUIT_KEY):
+    """Alamat operator conduit untuk conduit key ini.
+
+    Key standar OpenSea -> operator dikenal. Key lain -> dibaca dari
+    ConduitController.getConduit(bytes32); gagal/tidak ada = tolak,
+    bukan menebak alamat yang di-approve."""
+    if (conduit_key or "").lower() == OPENSEA_CONDUIT_KEY.lower():
+        return OPENSEA_CONDUIT_OPERATOR
+    raw_key = _bytes32(conduit_key)
+    # encode_call tidak mendukung bytes32 dari bytes mentah lewat hex:
+    data = encode_call("getConduit(bytes32)", ["0x" + raw_key.hex()])
+    raw = _eth_call(rpc, CONDUIT_CONTROLLER, data)
+    words = decode_words(raw)
+    if len(words) < 2 or not words[1]:
+        raise HideError("conduit key tidak terdaftar di "
+                        "ConduitController; ditolak")
+    operator = decode_address_word(words[0])
+    if operator == ZERO:
+        raise HideError("operator conduit nol; ditolak")
+    return operator
+
+
+def check_conduit_approval(rpc, nft_contract, owner,
+                           conduit_key=OPENSEA_CONDUIT_KEY):
+    """Return operator bila isApprovedForAll benar-benar True.
+
+    Ini cek yang wajib dipanggil sebelum listing ditandatangani/POST;
+    bot tidak mengirim setApprovalForAll sendiri."""
+    operator = conduit_operator(rpc, conduit_key)
+    try:
+        approved = is_approved_for_all(rpc, nft_contract, owner, operator)
+    except Exception as err:
+        raise HideError("cek isApprovedForAll conduit gagal: %s; "
+                        "berhenti" % err) from err
+    if not approved:
+        raise HideError(
+            "approval conduit belum ada: isApprovedForAll(%s, %s) "
+            "pada %s = false. Approve koleksi ini ke operator conduit "
+            "OpenSea lewat UI OpenSea dulu; bot tidak mengirim "
+            "setApprovalForAll sendiri" % (owner, operator, nft_contract))
+    return operator
+
+
 # --- CLI ------------------------------------------------------------------
 
 def _client(args, fetcher=None):
@@ -327,8 +413,10 @@ def main(argv=None, fetcher=None, rpc_factory=None, now=time.time) -> int:
     pm.add_argument("--open", default="")
     pm.add_argument("--quantity", type=int, default=1)
     pm.add_argument("--max-value-wei", type=int,
-                    default=schedule_mod.CAP_POLICY_WEI)
+                    default=schedule_mod.DEFAULT_MAX_VALUE_WEI)
     pm.add_argument("--max-fee-gwei", type=float, default=5)
+    pm.add_argument("--max-total-fee-wei", type=int, default=None,
+                    help="cap total fee wei (bawaan 0,01 ETH)")
     pm.add_argument("--key-file", default="")
     pm.add_argument("--rpc-url", default="")
     pm.add_argument("--broadcast", action="store_true")
@@ -345,6 +433,16 @@ def main(argv=None, fetcher=None, rpc_factory=None, now=time.time) -> int:
     pl.add_argument("--price-eth", default="",
                     help="alternatif harga, mis. 0.00004199")
     pl.add_argument("--duration-min", type=int, default=15)
+    pl.add_argument("--min-price-wei", type=int, default=1,
+                    help="harga listing minimum (cap bawah)")
+    pl.add_argument("--max-price-wei", type=int,
+                    default=DEFAULT_MAX_PRICE_WEI,
+                    help="harga listing maksimum (cap atas, bawaan "
+                         "1 ETH; naikkan eksplisit bila perlu)")
+    pl.add_argument("--max-duration-min", type=int,
+                    default=MAX_LISTING_DURATION_MIN,
+                    help="durasi listing maksimum menit (tidak bisa "
+                         "melewati 30 hari)")
     pl.add_argument("--key-file", default="",
                     help="file key wallet pemilik NFT (izin 600)")
     pl.add_argument("--conduit-key", default=OPENSEA_CONDUIT_KEY)
@@ -367,12 +465,16 @@ def main(argv=None, fetcher=None, rpc_factory=None, now=time.time) -> int:
         return 0
 
     if args.cmd == "probe":
-        chain_id, rpc_url = resolve_chain(info["chain"], args.rpc_url)
-        cfg = Config(rpc_url=rpc_url, chain_id=chain_id, mode="seadrop",
-                     contract=info["contract"],
-                     collection_slug=info["slug"],
-                     max_value_wei=schedule_mod.CAP_POLICY_WEI,
-                     max_fee_per_gas_wei=5_000_000_000).validate()
+        try:
+            chain_id, rpc_url = resolve_chain(info["chain"], args.rpc_url)
+            cfg = Config(rpc_url=rpc_url, chain_id=chain_id, mode="seadrop",
+                         contract=info["contract"],
+                         collection_slug=info["slug"],
+                         max_value_wei=schedule_mod.DEFAULT_MAX_VALUE_WEI,
+                         max_fee_per_gas_wei=5_000_000_000).validate()
+        except (SeaDropError, SafetyError, ValueError) as err:
+            print("berhenti: %s" % err, file=sys.stderr)
+            return 2
         rpc = (rpc_factory or (lambda: RpcClient(rpc_url)))()
         try:
             probe = probe_drop(cfg, rpc)
@@ -393,6 +495,9 @@ def main(argv=None, fetcher=None, rpc_factory=None, now=time.time) -> int:
                       "--quantity", str(args.quantity),
                       "--max-value-wei", str(args.max_value_wei),
                       "--max-fee-gwei", str(args.max_fee_gwei)]
+        if args.max_total_fee_wei is not None:
+            sched_argv += ["--max-total-fee-wei",
+                           str(args.max_total_fee_wei)]
         if args.open:
             sched_argv += ["--open", args.open]
         if args.key_file:
@@ -411,11 +516,42 @@ def main(argv=None, fetcher=None, rpc_factory=None, now=time.time) -> int:
     if args.post and not args.yes:
         print("berhenti: --post butuh --yes", file=sys.stderr)
         return 2
-    price_wei = args.price_wei or int(
-        Decimal(args.price_eth or "0") * Decimal(10) ** 18)
-    if price_wei <= 0:
-        print("berhenti: isi --price-wei atau --price-eth",
-              file=sys.stderr)
+    # --contract wajib cocok kontrak slug dari API (slug selalu ada di
+    # jalur list); kontrak lain = listing koleksi yang salah, tolak.
+    if args.contract and args.contract.lower() != info["contract"].lower():
+        print("berhenti: --contract %s tidak cocok kontrak slug %s "
+              "(%s); ditolak" % (args.contract, info["slug"],
+                                 info["contract"]), file=sys.stderr)
+        return 2
+    try:
+        price_wei = args.price_wei or int(
+            Decimal(args.price_eth or "0") * Decimal(10) ** 18)
+    except Exception:
+        print("berhenti: --price-eth tidak valid", file=sys.stderr)
+        return 2
+    if args.min_price_wei < 0 or args.max_price_wei <= 0 \
+            or args.min_price_wei > args.max_price_wei:
+        print("berhenti: cap harga min/max tidak valid", file=sys.stderr)
+        return 2
+    if price_wei < args.min_price_wei:
+        print("berhenti: harga %d wei di bawah cap minimum %d wei"
+              % (price_wei, args.min_price_wei), file=sys.stderr)
+        return 2
+    if price_wei > args.max_price_wei:
+        print("berhenti: harga %d wei di atas cap maksimum %d wei "
+              "(naikkan --max-price-wei eksplisit bila memang disengaja)"
+              % (price_wei, args.max_price_wei), file=sys.stderr)
+        return 2
+    if args.duration_min <= 0:
+        print("berhenti: --duration-min harus > 0", file=sys.stderr)
+        return 2
+    max_duration = min(args.max_duration_min, MAX_LISTING_DURATION_MIN)
+    if max_duration <= 0 or args.duration_min > max_duration:
+        print("berhenti: durasi %d menit melebihi maksimum %d menit"
+              % (args.duration_min, max_duration), file=sys.stderr)
+        return 2
+    if not str(args.token_id).isdigit():
+        print("berhenti: --token-id harus angka", file=sys.stderr)
         return 2
     try:
         key = load_private_key(args.key_file)
@@ -423,12 +559,20 @@ def main(argv=None, fetcher=None, rpc_factory=None, now=time.time) -> int:
         print("berhenti: %s" % err, file=sys.stderr)
         return 2
     offerer = private_to_address(key)
-    nft = args.contract or info["contract"]
-    chain_id, rpc_url = resolve_chain(info["chain"], args.rpc_url)
-    rpc = (rpc_factory or (lambda: RpcClient(rpc_url)))()
+    nft = info["contract"]
+    try:
+        chain_id, rpc_url = resolve_chain(info["chain"], args.rpc_url)
+        rpc = (rpc_factory or (lambda: RpcClient(rpc_url)))()
+    except (SeaDropError, SafetyError, ValueError) as err:
+        print("berhenti: %s" % err, file=sys.stderr)
+        return 2
     try:
         owner = nft_owner(rpc, nft, args.token_id)
         counter = seaport_counter(rpc, offerer)
+        # Approval conduit benar-benar dicek (isApprovedForAll),
+        # sebelum order dibangun/ditandatangani/di-POST.
+        operator = check_conduit_approval(rpc, nft, offerer,
+                                          args.conduit_key)
     except (HideError, RpcError) as err:
         print("berhenti: cek on-chain gagal: %s" % err, file=sys.stderr)
         return 1
@@ -445,18 +589,31 @@ def main(argv=None, fetcher=None, rpc_factory=None, now=time.time) -> int:
     except HideError as err:
         print("berhenti: %s" % err, file=sys.stderr)
         return 1
-    signature, digest = sign_listing(params, chain_id, key)
+    digest = "0x" + order_digest(params, chain_id).hex()
     summary = {"slug": info["slug"], "chain": info["chain"],
+               "chain_id": chain_id,
                "nft_contract": nft, "token_id": str(args.token_id),
                "offerer": offerer, "price_wei": price_wei,
-               "duration_min": args.duration_min, "counter": counter,
+               "min_price_wei": args.min_price_wei,
+               "max_price_wei": args.max_price_wei,
+               "duration_min": args.duration_min,
+               "max_duration_min": max_duration,
+               "counter": counter,
+               "conduit_operator": operator,
+               "conduit_approved_for_all": True,
                "consideration": params["consideration"],
-               "order_digest": digest, "posted": False}
+               "order_digest": digest, "signed": False,
+               "posted": False}
+    # Ringkasan tujuan/harga/cap selalu tampil sebelum sign/POST.
+    print(json.dumps(summary, indent=2, sort_keys=True))
     if not args.post:
-        print(json.dumps(summary, indent=2, sort_keys=True))
-        print("dry-run: order dibangun + ditandatangani lokal, "
-              "tidak di-POST (tanda tangan tidak dicetak)")
+        print("dry-run: parameter order dibangun + kepemilikan dan "
+              "approval conduit dicek; order TIDAK ditandatangani "
+              "dan tidak di-POST")
         return 0
+    signature, digest = sign_listing(params, chain_id, key)
+    summary["signed"] = True
+    summary["order_digest"] = digest
     body = {"parameters": params, "signature": signature,
             "protocol_address": SEAPORT}
     try:

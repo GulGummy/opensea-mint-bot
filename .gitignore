@@ -1,5 +1,30 @@
+# Config lokal (buat sendiri dari *.example.json; jangan commit)
+config.json
+
+# Rahasia: env, key, secret, token, credentials
+.env*
+*.key
+*.pem
+*.p12
+*secret*
+*token*
+credentials*.json
+
+# State signer (sesi, policy, approval, origin, API key)
+wc-storage.json
+auto-policy.json
+approvals/
+allowed-origins.txt
+opensea-api-key.txt
+
+# Log & hasil
+hasil.jsonl
+*.jsonl
+log/
+*.log
+
+# Dependency & artefak lokal
+node_modules/
 __pycache__/
 *.pyc
-config.json
-*.key
-.env
+.DS_Store

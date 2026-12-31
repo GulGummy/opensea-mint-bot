@@ -10,6 +10,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 
 from .bot import MintBot
+from .keys import reject_duplicate_keys
 from .notify import notify_result
 from .secp256k1 import private_to_address
 
@@ -18,6 +19,9 @@ def run_multi(cfg, rpc_factory, private_keys, dry_run=False,
               skip_simulation_before_open=False, log=print,
               fetcher=None, poster=None):
     """Jalankan mint untuk semua wallet; return daftar hasil per wallet."""
+    reject_duplicate_keys(private_keys)
+    if not private_keys:
+        raise ValueError("multi-wallet butuh minimal satu private key")
     lock = threading.Lock()
 
     def safe_log(message):

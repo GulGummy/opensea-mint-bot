@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from fcfs_mint.abi import selector
-from fcfs_mint.schedule import CAP_POLICY_WEI, main, parse_open_time, \
+from fcfs_mint.schedule import DEFAULT_MAX_VALUE_WEI, main, parse_open_time, \
     wait_until
 from test_all import NFT, MockRpc
 from test_quick import QuickMock
@@ -65,10 +65,10 @@ class WaitUntil(unittest.TestCase):
 
 class ScheduleMain(unittest.TestCase):
     def test_cap_policy_bawaan(self):
-        self.assertEqual(CAP_POLICY_WEI, 1_700_000_000_000_000)
+        self.assertEqual(DEFAULT_MAX_VALUE_WEI, 1_700_000_000_000_000)
 
     def test_harga_di_atas_cap_berhenti(self):
-        drop = (CAP_POLICY_WEI + 1, int(NOW) - 10, int(NOW) + 3600,
+        drop = (DEFAULT_MAX_VALUE_WEI + 1, int(NOW) - 10, int(NOW) + 3600,
                 5, 1000, 0)
         rpc = SchedMock(public_drop=drop)
         self.assertEqual(run_sched(rpc, []), 1)
