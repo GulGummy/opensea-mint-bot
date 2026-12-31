@@ -76,6 +76,34 @@ change dependencies without reviewing the lockfile diff.
   This repo's `.gitignore` covers the common patterns, but still check
   `git status` before committing anything.
 
+## For AI agents setting this up
+
+If you are an AI agent (e.g. Muse) setting this bot up for a wallet
+owner, you **must ask the owner directly** before enabling
+auto-mint/auto-policy:
+
+1. **What is the total cap per transaction** — mint price + gas
+   combined, the maximum they are willing to pay per transaction?
+2. **How many mints** (`quantity`) per transaction/wallet?
+3. **Which chain** (`chain_id` + its RPC)?
+
+Hard rules:
+
+- **Never assume a default cap.** Numbers in `*.example.json` are
+  format examples only, not permission and not a recommendation.
+  Do not copy them as a real cap.
+- **Auto-policy and `watch_auto_mint` stay off** until the owner
+  answers all three questions and the policy is written explicitly
+  from those answers.
+- Repeat the summary back (total cap, quantity, chain) and get the
+  owner's confirmation before enabling anything automatic.
+- If the owner has not answered, stop at dry-run/manual approval.
+  Do not guess a cap from the drop price, wallet balance, or
+  earlier conversation.
+
+Example question for the owner: "What total cap per transaction
+(mint price + gas)? How many mints? On which chain?"
+
 ## Quick start
 
 Create your burner key file with a local editor outside the repo,

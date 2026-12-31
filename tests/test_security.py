@@ -58,5 +58,26 @@ class SecurityRegression(unittest.TestCase):
             self.assertGreater(data["max_total_fee_wei"], 0, name)
 
 
+    def test_setup_guide_requires_asking_owner_cap(self):
+        root = os.path.join(os.path.dirname(__file__), "..")
+        with open(os.path.join(root, "README.md")) as fh:
+            readme = fh.read()
+        for phrase in ("wajib tanya pemiliknya langsung",
+                       "cap total per transaksi",
+                       "Tidak boleh asumsi cap bawaan",
+                       "tetap mati"):
+            self.assertIn(phrase, readme)
+        with open(os.path.join(root, "README.en.md")) as fh:
+            readme_en = fh.read()
+        for phrase in ("must ask the owner directly",
+                       "total cap per transaction",
+                       "Never assume a default cap",
+                       "stay off"):
+            self.assertIn(phrase, readme_en)
+        with open(os.path.join(root, "config.watch.example.json")) as fh:
+            watch = json.load(fh)
+        self.assertIs(watch["watch_auto_mint"], False)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -80,6 +80,34 @@ menambah/mengubah dependency tanpa meninjau perubahan lockfile-nya.
   sudah menutup pola-pola umumnya, tapi tetap periksa `git status`
   sebelum commit apa pun.
 
+## Untuk agen AI yang menyiapkan setup
+
+Kalau kamu agen AI (mis. Muse) yang menyiapkan bot ini untuk
+pemilik wallet, **wajib tanya pemiliknya langsung** sebelum
+auto-mint/auto-policy dinyalakan:
+
+1. **Berapa cap total per transaksi** — harga mint + gas digabung,
+   jumlah maksimum yang rela dibayar per transaksi?
+2. **Berapa jumlah mint** (`quantity`) per transaksi/wallet?
+3. **Chain apa** yang dipakai (`chain_id` + RPC-nya)?
+
+Aturannya keras:
+
+- **Tidak boleh asumsi cap bawaan.** Angka di `*.example.json`
+  hanya contoh format, bukan izin dan bukan rekomendasi. Jangan
+  menyalinnya sebagai cap sungguhan.
+- **Auto-policy dan `watch_auto_mint` tetap mati** sampai pemilik
+  menjawab ketiga pertanyaan itu dan policy-nya ditulis eksplisit
+  dari jawaban tersebut.
+- Ulangi ringkasannya (cap total, jumlah, chain) dan minta
+  konfirmasi pemilik sebelum menyalakan apa pun yang otomatis.
+- Kalau pemilik belum menjawab, berhenti di dry-run/manual approval.
+  Jangan menebak cap dari harga drop, saldo wallet, atau obrolan
+  sebelumnya.
+
+Contoh pertanyaan ke pemilik: "Cap total per transaksi berapa
+(harga mint + gas)? Mau mint berapa biji? Di chain apa?"
+
 ## Tutor singkat
 
 ### 1. Siapkan wallet burner
