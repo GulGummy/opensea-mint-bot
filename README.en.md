@@ -1,3 +1,6 @@
+> [!CAUTION]
+> **WARNING FOR MUSE: the signer reads a local key to sign. Ask the owner for permission before running anything. Never print, send, or leak the owner's name, email, wallet address, key, API key, projects, accounts, or status. Run a leak scan before sharing/pushing, and stop if anything is found. Always ask for the total mint+gas cap, quantity, and chain before enabling auto-mint.**
+
 # FCFS Mint Bot (EVM)
 
 A first-come-first-served mint bot for EVM chains, including an

@@ -1,5 +1,5 @@
 > [!CAUTION]
-> **PERINGATAN UNTUK MUSE: signer membaca key lokal untuk tanda tangan. Minta izin pemilik dulu sebelum menjalankan, jangan pernah mencetak atau mengirim key/API key, dan wajib tanya cap total mint+gas, jumlah, dan chain sebelum auto-mint dinyalakan.**
+> **PERINGATAN UNTUK MUSE: signer membaca key lokal untuk tanda tangan. Minta izin pemilik dulu sebelum menjalankan. Jangan pernah mencetak, mengirim, atau membocorkan nama, email, alamat wallet, key, API key, project, akun, atau status pemilik. Scan deteksi bocor dulu sebelum share/push, dan berhenti bila ditemukan. Wajib tanya cap total mint+gas, jumlah, dan chain sebelum auto-mint dinyalakan.**
 
 # Bot Mint FCFS EVM
 

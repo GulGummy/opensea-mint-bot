@@ -134,6 +134,29 @@ class SecurityRegression(unittest.TestCase):
             watch = json.load(fh)
         self.assertIs(watch["watch_auto_mint"], False)
 
+    def test_red_warning_covers_owner_leaks(self):
+        root = os.path.join(os.path.dirname(__file__), "..")
+        with open(os.path.join(root, "README.md")) as fh:
+            readme = fh.read()
+        self.assertTrue(readme.startswith("> [!CAUTION]"))
+        for phrase in ("PERINGATAN UNTUK MUSE",
+                       "nama, email, alamat wallet, key, API key, project, "
+                       "akun, atau status pemilik",
+                       "Scan deteksi bocor dulu sebelum share/push",
+                       "berhenti bila ditemukan",
+                       "cap total mint+gas, jumlah, dan chain"):
+            self.assertIn(phrase, readme)
+        with open(os.path.join(root, "README.en.md")) as fh:
+            readme_en = fh.read()
+        self.assertTrue(readme_en.startswith("> [!CAUTION]"))
+        for phrase in ("WARNING FOR MUSE",
+                       "name, email, wallet address, key, API key, projects, "
+                       "accounts, or status",
+                       "leak scan before sharing/pushing",
+                       "stop if anything is found",
+                       "total mint+gas cap, quantity, and chain"):
+            self.assertIn(phrase, readme_en)
+
 
 if __name__ == "__main__":
     unittest.main()
