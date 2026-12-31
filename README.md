@@ -358,3 +358,5 @@ watcher, webhook, dan probe read-only.
 
 MIT — lihat `LICENSE`. Pakai atas risiko sendiri; tidak ada jaminan
 mint berhasil atau dana kembali.
+
+Aturan listing: approval tiap kali sebelum listing dikirim. Mint public otomatis hanya di bawah cap harga/gas.
