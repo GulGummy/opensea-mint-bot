@@ -398,3 +398,5 @@ MIT — lihat `LICENSE`. Pakai atas risiko sendiri; tidak ada jaminan
 mint berhasil atau dana kembali.
 
 Aturan listing: approval tiap kali sebelum listing dikirim. Mint public otomatis hanya di bawah cap harga/gas.
+
+Catatan deteksi risiko: signer membaca key lokal untuk tanda tangan, pola ini wajar terdeteksi berisiko oleh sistem keamanan. Key tidak dicetak dan tidak dikirim ke mana pun. Minta izin pemilik dulu sebelum menjalankan signer.
