@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.7.1 — 2027-01-01
+
+- Perbaikan audit GPT multi-wallet: init satu wallet yang gagal
+  (`private_to_address`, `rpc_factory`, atau `MintBot`) tidak lagi
+  menjatuhkan hasil multi-wallet di bot, watcher, dan NFT Radar.
+  Semua init di dalam try per wallet; wallet itu status `error`,
+  wallet lain tetap mint dan hasilnya tetap dilaporkan.
+- Notify aman: error/label diredaksi dari private key, token,
+  dan URL bertoken sebelum log/webhook/state Radar; kegagalan
+  log/webhook best-effort dan tidak menjatuhkan hasil wallet.
+- Tes regresi `rpc_factory` gagal satu wallet di bot/watcher/
+  Radar (wallet lain sukses), redaksi key di hasil/log/webhook,
+  dan log rusak tidak menghilangkan hasil.
+
 ## 1.7.0 — 2027-01-01
 
 - Multi-wallet maks 10 wallet mint barengan paralel di bot,

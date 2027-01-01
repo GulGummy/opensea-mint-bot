@@ -26,7 +26,7 @@ from concurrent.futures import ThreadPoolExecutor
 from .bot import MintBot
 from .chains import parse_opensea_link
 from .keys import MAX_WALLETS, validate_wallet_keys
-from .notify import notify_result
+from .notify import notify_result, safe_error
 from .rpc import RpcClient
 from .seadrop import SeaDropError, probe_drop, resolve_config_target
 from .secp256k1 import private_to_address
@@ -252,11 +252,17 @@ class Watcher:
         done_wallets = self._wallet_done.setdefault(key, set())
         unknown_wallets = self._wallet_unknown.setdefault(key, set())
         pending_keys = []
-        for private_key in self.private_keys:
-            wallet = private_to_address(private_key)
+        for index, private_key in enumerate(self.private_keys):
+            try:
+                wallet = private_to_address(private_key)
+            except Exception:
+                # Init wallet ini gagal: tetap masuk antrean supaya
+                # one() melaporkan status error per wallet, bukan
+                # menjatuhkan ronde/wallet lain di sini.
+                wallet = ""
             if wallet not in done_wallets \
                     and wallet not in unknown_wallets:
-                pending_keys.append(private_key)
+                pending_keys.append((index, private_key))
         if not pending_keys:
             if len(done_wallets) >= len(self.private_keys):
                 self.minted.add(key)
@@ -271,21 +277,27 @@ class Watcher:
 
         def safe_log(message):
             with self._log_lock:
-                self.log(message)
+                try:
+                    self.log(message)
+                except Exception:
+                    pass  # log rusak tidak menjatuhkan hasil
 
         def one(index_key):
             index, private_key = index_key
-            wallet = private_to_address(private_key)
-            # Jalur bot biasa per wallet: RPC sendiri, simulasi
-            # wajib, cap, cek bahaya, allowlist, nonce sendiri.
-            bot = MintBot(
-                entry_cfg, self._rpc_for(entry_cfg), private_key,
-                log=lambda m: safe_log("[wallet %d %s] %s"
-                                       % (index + 1, wallet, m)),
-                now=self.now, sleep=self.sleep,
-                fetcher=self.fetcher, poster=self.poster,
-                label=plan["label"])
+            wallet = ""
+            # SEMUA init di dalam try: private_to_address,
+            # rpc_factory (_rpc_for), dan MintBot. Satu wallet
+            # gagal init jadi status error wallet itu saja.
             try:
+                wallet = private_to_address(private_key)
+                bot = MintBot(
+                    entry_cfg, self._rpc_for(entry_cfg), private_key,
+                    log=lambda m: safe_log("[wallet %d %s] %s"
+                                           % (index + 1, wallet, m)),
+                    now=self.now, sleep=self.sleep,
+                    fetcher=self.fetcher, poster=self.poster,
+                    label=plan["label"])
+                wallet = bot.sender
                 result = bot.run(dry_run=self.dry_run)
             except Exception as err:
                 unknown = getattr(err, "kind", "") == "unknown" or \
@@ -293,12 +305,17 @@ class Watcher:
                     "receipt tidak muncul" in str(err) or \
                     "broadcast gagal" in str(err)
                 result = {"status": "unknown" if unknown else "error",
-                          "wallet": bot.sender,
-                          "label": plan["label"], "error": str(err)}
+                          "wallet": wallet,
+                          "label": plan["label"],
+                          "error": safe_error(err,
+                                              secrets=(private_key,))}
                 notify_result(self.cfg, result, log=safe_log,
                               poster=self.poster)
             result = dict(result)
             result.setdefault("wallet", wallet)
+            if result.get("error"):
+                result["error"] = safe_error(
+                    result["error"], secrets=(private_key,))
             result["wallet_index"] = index + 1
             result["wallet_count"] = len(self.private_keys)
             return result
@@ -307,11 +324,13 @@ class Watcher:
         # tidak menghentikan wallet lain ronde ini.
         with ThreadPoolExecutor(
                 max_workers=min(MAX_WALLETS, len(pending_keys))) as pool:
-            results = list(pool.map(one, enumerate(pending_keys)))
+            results = list(pool.map(one, pending_keys))
         for result in results:
-            if result.get("status") in ("success", "dry-run"):
+            if result.get("status") in ("success", "dry-run") \
+                    and result.get("wallet"):
                 done_wallets.add(result["wallet"])
-            elif result.get("status") == "unknown":
+            elif result.get("status") == "unknown" \
+                    and result.get("wallet"):
                 unknown_wallets.add(result["wallet"])
         event["auto_mint"] = results
         event["auto_mint_attempt"] = self.attempts[key]

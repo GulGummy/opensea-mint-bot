@@ -235,5 +235,130 @@ class RadarMultiWallet(unittest.TestCase):
         self.assertEqual(radar_example["key_file"], "")
 
 
+class WalletInitFailure(unittest.TestCase):
+    """Audit GPT v1.7.0: init satu wallet gagal (rpc_factory
+    raise) tidak boleh menjatuhkan hasil multi-wallet."""
+
+    def test_multi_rpc_factory_fails_one_wallet_others_succeed(self):
+        calls = []
+        lock = threading.Lock()
+        logs, posted = [], []
+
+        def factory():
+            with lock:
+                calls.append(1)
+                first = len(calls) == 1
+            if first:
+                # Error sengaja menggemakan key + URL bertoken:
+                # tidak boleh bocor ke hasil/log/webhook.
+                raise RuntimeError(
+                    "rpc init gagal private_key=%064x "
+                    "https://rpc.example/path?token=rahasia123" % 2)
+            return MockRpc()
+
+        cfg = generic_cfg(webhook_url="https://hooks.example/abc")
+        results = run_multi(
+            cfg, factory, [1, 2, 3], log=logs.append,
+            poster=lambda u, b: posted.append(b.decode()) or 200)
+        self.assertEqual(len(results), 3)
+        statuses = [r["status"] for r in results]
+        self.assertEqual(statuses.count("success"), 2)
+        self.assertEqual(statuses.count("error"), 1)
+        self.assertEqual([r["wallet_index"] for r in results],
+                         [1, 2, 3])
+        failed = [r for r in results if r["status"] == "error"][0]
+        self.assertIn("[REDACTED]", failed["error"])
+        blob = json.dumps(results) + "\n".join(logs) + "".join(posted)
+        self.assertNotIn("%064x" % 2, blob)
+        self.assertNotIn("rahasia123", blob)
+        self.assertTrue(posted)  # notify error tetap terkirim aman
+
+    def test_multi_notify_log_failure_does_not_lose_results(self):
+        calls = []
+        lock = threading.Lock()
+
+        def factory():
+            with lock:
+                calls.append(1)
+                first = len(calls) == 1
+            if first:
+                raise RuntimeError("rpc init gagal")
+            return MockRpc()
+
+        def bad_log(_message):
+            raise RuntimeError("log rusak")
+
+        results = run_multi(generic_cfg(), factory, [1, 2],
+                            log=bad_log)
+        self.assertEqual(sorted(r["status"] for r in results),
+                         ["error", "success"])
+
+    def test_watcher_rpc_factory_fails_one_wallet_others_succeed(self):
+        drop = (10 ** 16, 1000, 4102444800, 5, 1000, 1)
+        calls = []
+        lock = threading.Lock()
+
+        def factory(entry_cfg=None):
+            with lock:
+                calls.append(1)
+                n = len(calls)
+            # Panggilan pertama = probe drop; panggilan kedua =
+            # init wallet pertama yang gagal.
+            if n == 2:
+                raise RuntimeError(
+                    "rpc init gagal private_key=%064x" % 1)
+            return MockRpc(public_drop=drop)
+
+        cfg = seadrop_cfg(
+            watchlist=[{"contract": NFT, "label": "contoh"}],
+            watch_interval_seconds=0.01, watch_auto_mint=True)
+        watcher = Watcher(cfg, factory, private_keys=[1, 2, 3],
+                          log=lambda m: None, now=lambda: 1500.0,
+                          sleep=lambda s: None)
+        results = watcher.poll_once()[0]["auto_mint"]
+        self.assertEqual(len(results), 3)
+        statuses = [r["status"] for r in results]
+        self.assertEqual(statuses.count("success"), 2)
+        self.assertEqual(statuses.count("error"), 1)
+        self.assertNotIn("%064x" % 1, json.dumps(results))
+
+    def test_radar_rpc_factory_fails_one_wallet_others_succeed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            api = FakeApi()
+            rpc = RadarRpc((0, NOW - 3600, NOW + 86400, 5, 1000, 1))
+            calls = []
+            lock = threading.Lock()
+
+            def factory(chain):
+                with lock:
+                    calls.append(1)
+                    first = len(calls) == 1
+                if first:
+                    raise RuntimeError(
+                        "rpc init gagal private_key=%064x" % 1)
+                return rpc
+
+            radar = NftRadar(
+                radar_cfg(os.path.join(tmp, "state.json")), api,
+                rpc_factory=factory, private_keys=[1, 2, 3],
+                log=lambda m: None, now=lambda: float(NOW),
+                sleep=lambda s: None, broadcast=True, verbose=True)
+            radar.state.acquire_lock()
+            try:
+                radar.state.load()
+                out = radar.poll_once()
+            finally:
+                radar.state.release_lock()
+            results = out["results"]
+            self.assertEqual(len(results), 3)
+            statuses = [r["status"] for r in results]
+            self.assertEqual(statuses.count("success"), 2)
+            self.assertEqual(statuses.count("error"), 1)
+            self.assertEqual([r["wallet_index"] for r in results],
+                             [1, 2, 3])
+            self.assertNotIn("%064x" % 1, json.dumps(results))
+            self.assertEqual(len(rpc.sent), 2)
+
+
 if __name__ == "__main__":
     unittest.main()

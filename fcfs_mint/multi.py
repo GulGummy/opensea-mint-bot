@@ -12,7 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from .bot import MintBot
 from .keys import MAX_WALLETS, validate_wallet_keys
-from .notify import notify_result
+from .notify import notify_result, safe_error
 from .secp256k1 import private_to_address
 
 
@@ -27,25 +27,39 @@ def run_multi(cfg, rpc_factory, private_keys, dry_run=False,
 
     def safe_log(message):
         with lock:
-            log(message)
+            try:
+                log(message)
+            except Exception:
+                pass  # log rusak tidak menjatuhkan hasil wallet
 
     def one(index_key):
         index, key = index_key
-        wallet = private_to_address(key)
-        bot = MintBot(cfg, rpc_factory(), key,
-                      log=lambda m: safe_log("[wallet %d %s] %s"
-                                             % (index + 1, wallet, m)),
-                      fetcher=fetcher, poster=poster)
+        wallet = ""
+        # SEMUA init di dalam try: private_to_address, rpc_factory,
+        # dan MintBot. Satu wallet gagal init (mis. rpc_factory
+        # raise) jadi status error wallet itu saja; pool.map tidak
+        # boleh menjatuhkan hasil wallet lain yang sukses.
         try:
+            wallet = private_to_address(key)
+            bot = MintBot(
+                cfg, rpc_factory(), key,
+                log=lambda m: safe_log("[wallet %d %s] %s"
+                                       % (index + 1, wallet, m)),
+                fetcher=fetcher, poster=poster)
             result = bot.run(
                 dry_run=dry_run,
                 skip_simulation_before_open=skip_simulation_before_open)
         except Exception as err:  # per wallet: catat, jangan jatuhkan lain
             result = {"status": "error", "wallet": wallet,
-                      "error": str(err)}
+                      "error": safe_error(err, secrets=(key,))}
+            # Notify best-effort + teredaksi: kegagalan notify dan
+            # error yang menggemakan key tidak bocor/tidak raise.
             notify_result(cfg, result, log=safe_log, poster=poster)
         result = dict(result)
         result.setdefault("wallet", wallet)
+        if result.get("error"):
+            result["error"] = safe_error(result["error"],
+                                         secrets=(key,))
         result["wallet_index"] = index + 1
         result["wallet_count"] = len(private_keys)
         return result

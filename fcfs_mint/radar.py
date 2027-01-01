@@ -71,7 +71,7 @@ from .config import (ALLOWED_OPENSEA_API_KEY_ENVS,
 from .hide import load_api_key
 from .keys import (MAX_WALLETS, load_private_key,
                    load_private_keys, validate_wallet_keys)
-from .notify import notify_result
+from .notify import notify_result, safe_error
 from .pinned_http import (PinnedHttpError, network_mode_note,
                           pinned_request)
 from .chains import CHAINS, normalize_chain_name
@@ -90,6 +90,14 @@ _SCAM_WORDS = ("copycat", "fake", "scam", "clone", "impersonat")
 
 class RadarError(ValueError):
     pass
+
+
+class WalletInitError(RadarError):
+    """Init satu wallet gagal (alamat/rpc_factory/MintBot).
+
+    Dipisah dari RadarError biasa supaya hasil wallet itu status
+    "error", bukan "skipped", dan wallet lain tetap lanjut.
+    """
 
 
 def _decimal(value, label):
@@ -1094,6 +1102,9 @@ class NftRadar:
         return probe
 
     def _report_result(self, result):
+        result = dict(result)
+        if result.get("error"):
+            result["error"] = safe_error(result["error"])
         label = result.get("label") or result.get("slug") or ""
         line = {"event": "nft_radar_result", **result}
         self.log("hasil radar: %s" % json.dumps(line, sort_keys=True))
@@ -1126,7 +1137,12 @@ class NftRadar:
         dibaca di sini; klaim/reservasi ditulis berurutan sesudahnya
         supaya 10 wallet tidak balapan menulis state."""
         cfg = self.cfg
-        sender = private_to_address(private_key)
+        try:
+            sender = private_to_address(private_key)
+        except Exception as err:
+            raise WalletInitError(
+                "init wallet gagal: %s"
+                % safe_error(err, secrets=(private_key,))) from err
         _key, record = self._record_for(plan, sender)
         record = record or {}
         if record.get("status") in ("minted", "claimed", "unknown",
@@ -1148,7 +1164,12 @@ class NftRadar:
             return None, self._wallet_result(
                 plan, sender, index, "daily-limit")
         mint_cfg, cap_native = self._mint_cfg(plan)
-        rpc = self.rpc_factory(plan["chain"])
+        try:
+            rpc = self.rpc_factory(plan["chain"])
+        except Exception as err:
+            raise WalletInitError(
+                "init rpc wallet gagal: %s"
+                % safe_error(err, secrets=(private_key,))) from err
         self._precheck_onchain(plan, mint_cfg, rpc, now, sender=sender)
 
         def wallet_log(message):
@@ -1156,9 +1177,14 @@ class NftRadar:
                 self.log("[wallet %d %s] %s"
                          % (index + 1, sender, message))
 
-        bot = MintBot(mint_cfg, rpc, private_key, log=wallet_log,
-                      now=self.now, sleep=self._sleep,
-                      label=plan["slug"])
+        try:
+            bot = MintBot(mint_cfg, rpc, private_key, log=wallet_log,
+                          now=self.now, sleep=self._sleep,
+                          label=plan["slug"])
+        except Exception as err:
+            raise WalletInitError(
+                "init bot wallet gagal: %s"
+                % safe_error(err, secrets=(private_key,))) from err
         _to, _data, value, _open = bot.prepare()
         if plan["start_time"] <= now:
             bot.simulate(_to, _data, value)
@@ -1268,7 +1294,8 @@ class NftRadar:
                 record = ctx["record"]
                 record.update(
                     status="unknown" if unknown else "failed",
-                    updated_at=self.now(), error=str(err)[:300],
+                    updated_at=self.now(),
+                    error=safe_error(err, secrets=(ctx.get("private_key"),))[:300],
                     next_retry_at=self.now()
                     + cfg.retry_backoff_seconds * (ctx["attempts"] + 1))
                 if not unknown:
@@ -1287,7 +1314,8 @@ class NftRadar:
             result = self._wallet_result(
                 plan, sender, ctx["index"],
                 "unknown" if unknown else "error",
-                error=str(err)[:300])
+                error=safe_error(
+                    err, secrets=(ctx.get("private_key"),))[:300])
             with self._log_lock:
                 self._report_result(result)
             return result
@@ -1326,14 +1354,29 @@ class NftRadar:
 
         def prepare(item):
             index, private_key = item
-            sender = private_to_address(private_key)
+            sender = ""
+            # SEMUA init di dalam try (alamat di sini, rpc_factory
+            # + MintBot di _prepare_attempt): satu wallet gagal
+            # init jadi status error wallet itu saja, wallet lain
+            # tetap lanjut dan hasil mereka tidak hilang.
             try:
+                sender = private_to_address(private_key)
                 ctx, result = self._prepare_attempt(
                     plan, now, index, private_key)
+            except WalletInitError as err:
+                result = self._wallet_result(
+                    plan, sender, index, "error",
+                    error=safe_error(
+                        err, secrets=(private_key,))[:300])
+                notify_result(self.cfg, result,
+                              log=lambda _m: None,
+                              poster=self.poster)
+                return None, result
             except Exception as err:
                 return None, self._wallet_result(
                     plan, sender, index, "skipped",
-                    error=str(err)[:300])
+                    error=safe_error(
+                        err, secrets=(private_key,))[:300])
             return ctx, result
 
         with ThreadPoolExecutor(
