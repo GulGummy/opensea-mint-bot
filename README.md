@@ -458,18 +458,136 @@ permintaan tanda tangan dari situs yang kamu buka sendiri:
    luar repo dengan izin ketat, jangan di-commit/di-share, dan putus
    sesi (disconnect/logout) kalau sudah tidak dipakai.
 
-## Ambil API key OpenSea (mode hide)
+## Daftar OpenSea + ambil API key (panduan lengkap)
 
-1. Login OpenSea dengan wallet burner, isi email di profil, klik link
-   verifikasi email. Buka link verifikasi di browser; kalau aplikasi
-   OpenSea di HP menarik link-nya, nonaktifkan aplikasi itu dulu.
-2. Buka Settings → Developer, klik Get Access, isi data yang diminta,
-   submit.
-3. Buat API key, simpan di file izin `600` di luar repo. Key cuma
-   tampil sekali.
-4. API key dipakai mode hide buat baca link slug tanpa browser. Jangan
-   commit/share key; siapa pun yang memegangnya bisa memakai kuota
-   dan identitas API-mu.
+Panduan ini generik: pakai wallet agent/burner milikmu sendiri,
+saldo kecil khusus mint. Jangan pakai wallet utama. Jangan pernah
+mengetik private key, frasa pemulihan, atau API key di chat, shell,
+config JSON, atau repo — dan jangan share key/data pemilik ke siapa
+pun, termasuk ke agen AI lain. Langkah API key di bawah mengikuti
+docs resmi OpenSea (https://docs.opensea.io/reference/api-keys);
+kalau tampilan situs berubah, docs resmi itu yang menang.
+
+### 1. Siapkan wallet burner
+
+1. Buat wallet EVM baru khusus mint (burner), isi secukupnya saja:
+   harga mint + gas yang rela hilang.
+2. Simpan private key-nya di file di luar repo memakai editor lokal
+   tepercaya, lalu batasi izinnya persis `600`:
+
+   ```bash
+   chmod 600 <file-key-di-luar-repo>
+   ```
+
+3. Jangan membuat file itu dengan mengetik key-nya di shell
+   (`printf`/`echo`/`export` dengan key asli masuk shell history).
+
+### 2. Daftar / login OpenSea pakai wallet burner
+
+1. Buka situs resmi `https://opensea.io` — periksa domainnya huruf
+   per huruf, jangan dari link kiriman orang.
+2. Klik **Connect** / login, lalu pilih cara connect wallet burner:
+   - **WalletConnect (login cepat signer):** jalankan signer repo
+     ini (`cd signer && npm ci` sekali di commit terverifikasi, lalu
+     `signer/signerctl.sh start` dengan file key burner izin `600`
+     dan file project ID WalletConnect izin `600` di folder state
+     signer). Di OpenSea pilih connect → **WalletConnect**, salin
+     URI pairing-nya ke file `wc-uri.txt` izin `600` di folder
+     approval signer (file itu dihapus signer sesudah dibaca).
+     Tambahkan origin `https://opensea.io` ke allowlist signer
+     (`allowed-origins.txt`) dan setujui pairing + tanda tangan
+     login (SIWE) secara manual lewat approval sekali pakai —
+     signer tidak pernah auto-approve login. Periksa origin dan isi
+     pesan login sebelum menyetujui; tolak yang tidak kamu kenali.
+   - **Wallet extension:** connect extension yang berisi wallet
+     burner saja (bukan wallet utama), lalu setujui tanda tangan
+     login di extension itu.
+3. Akun OpenSea terikat ke wallet yang connect. Kalau profil yang
+   terbuka bukan alamat burner-mu, berhenti: logout/disconnect dulu,
+   lalu connect ulang wallet yang benar. Jangan lanjut dengan akun
+   atau wallet orang lain.
+4. Isi username profil kalau diminta. Itu opsional dan tidak
+   memengaruhi bot; jangan isi data pribadi yang tidak perlu.
+
+### 3. Verifikasi email
+
+API key penuh mewajibkan email terverifikasi.
+
+1. Di OpenSea buka **Settings → Developer**. Kalau email belum
+   terverifikasi, klik **Go to Profile**, tambahkan email milikmu,
+   lalu minta link verifikasi. Docs resmi: alamat email anonim
+   tidak didukung saat ini.
+2. Buka link verifikasi dari inbox email itu **di browser yang sama**
+   dengan sesi OpenSea-mu, supaya verifikasi menempel ke akun yang
+   benar. Cek folder spam/promosi kalau tidak ketemu.
+3. **Catatan aplikasi HP:** kalau aplikasi OpenSea terpasang di HP,
+   link verifikasi bisa ketarik membuka aplikasi itu dan verifikasi
+   di browser gagal/tidak menempel. Solusinya: nonaktifkan aplikasi
+   OpenSea di HP dulu (atau cabut izin "buka link" untuk aplikasi
+   itu), salin link verifikasi dan tempel manual ke browser, klik
+   sampai halaman menyatakan email terverifikasi, baru aktifkan lagi
+   aplikasinya kalau perlu. Jangan meneruskan link verifikasi ke
+   orang lain — link itu setara kunci akun.
+
+### 4. Ambil API key (Settings → Developer)
+
+Sesuai docs resmi OpenSea, tiap akun bisa membuat sampai tiga API
+key, dan semua key satu akun berbagi satu bucket rate limit:
+
+1. Di `opensea.io`, arahkan ke sidebar kiri, klik **Settings** lalu
+   **Developer** (atau buka `https://opensea.io/settings/developer`).
+2. Email belum terverifikasi? Klik **Go to Profile**, tambah +
+   verifikasi email dulu (langkah 3 di atas), lalu balik ke
+   **Developer**.
+3. Klik **Get access**.
+4. Isi **Organization Name**, **Website**, dan **Intended use of
+   the OpenSea API** dengan jujur dan generik (mis. nama
+   organisasi/proyekmu sendiri, website milikmu, dan kegunaan
+   membaca data drop/koleksi untuk bot mint pribadi). Jangan isi
+   data pribadi orang lain.
+5. Klik **Submit**, lalu selesaikan reCAPTCHA-nya sendiri —
+   jangan pakai jasa bypass captcha.
+6. Kamu dikembalikan ke bagian Developer di Account settings.
+   Klik **Create key**, beri nama key (mis. `mint-bot`), klik
+   **Create**.
+7. Salin API key yang tampil **saat itu juga** ke tempat aman
+   (langkah 5). Perlakukan seperti password: siapa pun yang
+   memegangnya bisa memakai kuota dan identitas API-mu.
+8. Kalau sesudah flow itu muncul pesan tidak bisa mengakses
+   developer hub, docs resmi menyarankan file support ticket ke
+   OpenSea — jangan mengakali lewat akun/key orang lain.
+
+Alternatif resmi untuk coba-coba: instant key gratis tanpa daftar
+lewat endpoint `POST https://api.opensea.io/api/v2/auth/keys`
+(docs resmi yang sama). Key itu rate limit-nya lebih rendah dan
+**kedaluwarsa 7 hari**, jadi untuk bot/Radar yang jalan terus
+pakai API key penuh dari Settings → Developer di atas. Jangan
+membuat banyak key untuk mengakali rate limit — bucket-nya tetap
+satu per akun.
+
+### 5. Simpan API key (file 600 / env)
+
+Pilih satu, dua-duanya di luar repo:
+
+- **File izin `600`** (disarankan): buat file
+  `~/.fcfs-mint-bot/opensea-api-key.txt` memakai editor lokal,
+  tempel API key-nya saja, lalu:
+
+  ```bash
+  chmod 600 ~/.fcfs-mint-bot/opensea-api-key.txt
+  ```
+
+  Mode hide dan Radar membaca file itu; file symlink atau izin
+  longgar ditolak.
+- **Env `OPENSEA_API_KEY`**: set dari file rahasia/env manager
+  milikmu, bukan mengetik key aslinya di perintah shell (masuk
+  history). Nama env dikunci bot ke `OPENSEA_API_KEY` saja.
+
+Jangan commit/share API key, file key burner, state signer, atau
+config berisi data pemilik. Sebelum share/push apa pun jalankan
+`./scan-leak.sh` dan berhenti bila ada temuan. Kalau key pernah
+terlihat orang lain, anggap bocor: buat key baru di Settings →
+Developer, ganti file/env, lalu hapus key lama.
 
 ## Tests
 

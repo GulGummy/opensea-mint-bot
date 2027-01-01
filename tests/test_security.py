@@ -134,6 +134,50 @@ class SecurityRegression(unittest.TestCase):
             watch = json.load(fh)
         self.assertIs(watch["watch_auto_mint"], False)
 
+    def test_opensea_registration_guide_complete(self):
+        root = os.path.join(os.path.dirname(__file__), "..")
+        with open(os.path.join(root, "README.md")) as fh:
+            readme = fh.read()
+        for phrase in ("Daftar OpenSea + ambil API key (panduan lengkap)",
+                       "wallet agent/burner",
+                       "login cepat signer",
+                       "aplikasi OpenSea terpasang di HP",
+                       "link verifikasi bisa ketarik membuka aplikasi itu",
+                       "Settings → Developer",
+                       "Get access",
+                       "Organization Name",
+                       "Intended use of",
+                       "reCAPTCHA",
+                       "Create key",
+                       "kedaluwarsa 7 hari",
+                       "opensea-api-key.txt",
+                       "chmod 600 ~/.fcfs-mint-bot/opensea-api-key.txt",
+                       "OPENSEA_API_KEY",
+                       "jangan share key/data pemilik",
+                       "https://docs.opensea.io/reference/api-keys"):
+            self.assertIn(phrase, readme)
+        with open(os.path.join(root, "README.en.md")) as fh:
+            readme_en = fh.read()
+        for phrase in ("Register on OpenSea + get an API key (full guide)",
+                       "agent/burner",
+                       "signer quick login",
+                       "OpenSea app is installed on your",
+                       "verification link may be pulled into the app",
+                       "Settings → Developer",
+                       "Get access",
+                       "Organization Name",
+                       "Intended use",
+                       "reCAPTCHA",
+                       "Create key",
+                       "expires",
+                       "after 7 days",
+                       "opensea-api-key.txt",
+                       "chmod 600 ~/.fcfs-mint-bot/opensea-api-key.txt",
+                       "OPENSEA_API_KEY",
+                       "never share the owner's key/data",
+                       "https://docs.opensea.io/reference/api-keys"):
+            self.assertIn(phrase, readme_en)
+
     def test_red_warning_covers_owner_leaks(self):
         root = os.path.join(os.path.dirname(__file__), "..")
         with open(os.path.join(root, "README.md")) as fh:

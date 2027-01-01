@@ -267,6 +267,141 @@ signing requests from sites you open yourself:
    tight permissions, never commit/share it, and disconnect/logout
    when you are done.
 
+## Register on OpenSea + get an API key (full guide)
+
+This guide is generic: use your own small-balance agent/burner
+wallet, never your main wallet. Never type a private key, seed
+phrase, or API key into chat, a shell command, a JSON config, or
+the repo — and never share the owner's key/data with anyone,
+including another AI agent. The API-key steps below follow the
+official OpenSea docs (https://docs.opensea.io/reference/api-keys);
+if the site UI changes, those docs win.
+
+### 1. Prepare the burner wallet
+
+1. Create a fresh EVM wallet for minting only (burner); fund it
+   with just the mint price + gas you can afford to lose.
+2. Store its private key in a file outside the repo using a trusted
+   local editor, then restrict it to exactly `600`:
+
+   ```bash
+   chmod 600 <key-file-outside-repo>
+   ```
+
+3. Never create that file by typing the key into a shell
+   (`printf`/`echo`/`export` with the real key lands in shell
+   history).
+
+### 2. Register / log in to OpenSea with the burner
+
+1. Open the official site `https://opensea.io` — check the domain
+   letter by letter; never from a link someone sent you.
+2. Click **Connect** / log in and connect the burner wallet:
+   - **WalletConnect (signer quick login):** run this repo's signer
+     (`cd signer && npm ci` once at the verified commit, then
+     `signer/signerctl.sh start` with the `600` burner key file and
+     a `600` WalletConnect project-ID file in the signer state
+     dir). On OpenSea choose connect → **WalletConnect** and put
+     the pairing URI into a `600` `wc-uri.txt` in the signer's
+     approval dir (the signer deletes it after reading). Add the
+     `https://opensea.io` origin to the signer allowlist
+     (`allowed-origins.txt`) and approve the pairing and the login
+     signature (SIWE) manually via one-time approvals — the signer
+     never auto-approves login. Check the origin and the login
+     message before approving; reject anything you do not
+     recognize.
+   - **Wallet extension:** connect the extension holding only the
+     burner (not your main wallet) and approve the login signature
+     there.
+3. The OpenSea account is bound to the connected wallet. If the
+   profile that opens is not your burner address, stop: log
+   out/disconnect and reconnect the right wallet. Never continue
+   with someone else's account or wallet.
+4. Set a profile username if asked. It is optional and does not
+   affect the bot; do not add personal data you do not need.
+
+### 3. Verify your email
+
+A full API key requires a verified email.
+
+1. On OpenSea open **Settings → Developer**. If your email is not
+   verified yet, click **Go to Profile**, add your own email, and
+   request the verification link. Per the official docs, anonymous
+   email addresses are not supported at this time.
+2. Open the verification link from that inbox **in the same
+   browser** as your OpenSea session so it attaches to the right
+   account. Check spam/promotions if it does not arrive.
+3. **Phone-app note:** if the OpenSea app is installed on your
+   phone, the verification link may be pulled into the app and
+   browser verification fails or does not stick. Fix: disable the
+   OpenSea app first (or revoke its "open links" permission), copy
+   the verification link and paste it into the browser manually,
+   click through until the page says the email is verified, then
+   re-enable the app if needed. Never forward the verification
+   link to anyone — it is an account key.
+
+### 4. Get the API key (Settings → Developer)
+
+Per the official OpenSea docs, each account can generate up to
+three API keys, and all keys on one account share one rate-limit
+bucket:
+
+1. On `opensea.io`, hover over the left-hand sidebar and click
+   **Settings** then **Developer** (or open
+   `https://opensea.io/settings/developer`).
+2. Email not verified yet? Click **Go to Profile**, add + verify
+   it first (step 3 above), then return to **Developer**.
+3. Click **Get access**.
+4. Fill out **Organization Name**, **Website**, and **Intended use
+   of the OpenSea API** honestly and generically (your own
+   organization/project name, your website, and e.g. reading
+   drop/collection data for a personal mint bot). Never enter
+   someone else's personal data.
+5. Click **Submit**, then complete the reCAPTCHA yourself — never
+   use a captcha-bypass service.
+6. You are directed back to the Developer section in Account
+   settings. Click **Create key**, name the key (e.g. `mint-bot`),
+   and click **Create**.
+7. Copy the API key shown **right then** to a safe place (step 5).
+   Treat it like a password: whoever holds it can spend your quota
+   and API identity.
+8. If after that flow you still see a message that you cannot
+   access the developer hub, the official docs suggest filing an
+   OpenSea support ticket — do not work around it with someone
+   else's account/key.
+
+Official alternative for experiments: an instant free key with no
+signup via `POST https://api.opensea.io/api/v2/auth/keys` (same
+official docs). That key has lower rate limits and **expires
+after 7 days**, so for a long-running bot/Radar use the full key
+from Settings → Developer above. Do not mint extra keys to dodge
+rate limits — the bucket is still one per account.
+
+### 5. Store the API key (600 file / env)
+
+Pick one, both outside the repo:
+
+- **`600` file** (recommended): create
+  `~/.fcfs-mint-bot/opensea-api-key.txt` with a local editor,
+  paste only the API key, then:
+
+  ```bash
+  chmod 600 ~/.fcfs-mint-bot/opensea-api-key.txt
+  ```
+
+  Hide mode and the Radar read that file; symlinks or loose
+  permissions are refused.
+- **`OPENSEA_API_KEY` env**: set it from your secret file/env
+  manager, never by typing the real key into a shell command
+  (history). The bot locks the env name to `OPENSEA_API_KEY` only.
+
+Never commit/share the API key, burner key file, signer state, or
+a config containing owner data. Run `./scan-leak.sh` before
+sharing/pushing anything and stop if it finds something. If a key
+was ever seen by someone else, treat it as leaked: create a new
+key in Settings → Developer, swap the file/env, then delete the
+old key.
+
 ## Tests
 
 ```bash

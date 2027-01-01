@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.5.2 — 2027-01-01
+
+- Panduan daftar OpenSea lengkap di README ID+EN (generik, tanpa
+  data pemilik): daftar/login pakai wallet agent/burner, login
+  cepat signer WalletConnect dengan approval manual, verifikasi
+  email termasuk catatan aplikasi OpenSea di HP menarik link
+  verifikasi, ambil API key step lengkap Settings → Developer
+  (Get access, Organization Name/Website/Intended use, Submit,
+  reCAPTCHA, Create key) sesuai docs resmi OpenSea, alternatif
+  instant key kedaluwarsa 7 hari, simpan key file izin 600 / env
+  `OPENSEA_API_KEY`, jangan share key/data pemilik.
+- Tes regresi panduan pendaftaran OpenSea ID+EN.
+
 ## 1.5.1 — 2027-01-01
 
 - NFT Radar: budget harian tidak bisa lagi dilewati tx unknown.
