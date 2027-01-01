@@ -349,6 +349,12 @@ if the site UI changes, those docs win.
 
 A full API key requires a verified email.
 
+> **Already saved/verified?** If your account email is already
+> saved in Muse/your account and already verified on OpenSea,
+> skip this email-verification step — including the phone-app
+> note below — and go straight to step 4 (get the API key).
+> The steps below are only for an email that is not verified yet.
+
 1. On OpenSea open **Settings → Developer**. If your email is not
    verified yet, click **Go to Profile**, add your own email, and
    request the verification link. Per the official docs, anonymous

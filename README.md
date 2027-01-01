@@ -537,6 +537,12 @@ kalau tampilan situs berubah, docs resmi itu yang menang.
 
 API key penuh mewajibkan email terverifikasi.
 
+> **Sudah tersimpan/terverifikasi?** Kalau email akunmu sudah
+> tersimpan di Muse/akun dan sudah terverifikasi di OpenSea,
+> lewati langkah verifikasi email ini — termasuk catatan aplikasi
+> HP di bawah — dan langsung lanjut ke langkah 4 (ambil API key).
+> Langkah di bawah hanya untuk email yang belum terverifikasi.
+
 1. Di OpenSea buka **Settings → Developer**. Kalau email belum
    terverifikasi, klik **Go to Profile**, tambahkan email milikmu,
    lalu minta link verifikasi. Docs resmi: alamat email anonim
