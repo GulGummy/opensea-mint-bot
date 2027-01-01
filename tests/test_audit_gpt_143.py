@@ -76,6 +76,20 @@ class WsPatched(unittest.TestCase):
         wf = (ROOT / ".github/workflows/ci.yml").read_text()
         self.assertIn("npm audit --audit-level=high", wf)
 
+    def test_es_toolkit_patched_and_pinned(self):
+        # GHSA-mc5p-3gj7-h877: es-toolkit >=1.26.0 <1.53.1 rentan.
+        pkg = json.loads((ROOT / "signer/package.json").read_text())
+        self.assertEqual(pkg["overrides"]["es-toolkit"], "1.53.1")
+        lock = json.loads(
+            (ROOT / "signer/package-lock.json").read_text())
+        copies = {k: v["version"] for k, v in lock["packages"].items()
+                  if k.endswith("node_modules/es-toolkit")}
+        self.assertTrue(copies)
+        for path, ver in copies.items():
+            nums = tuple(int(x) for x in ver.split("."))
+            self.assertGreaterEqual(nums, (1, 53, 1),
+                                    f"{path} es-toolkit {ver}")
+
 
 class SecretFixture(unittest.TestCase):
     """Scanner wajib MENANGKAP secret palsu, tanpa mencetaknya."""

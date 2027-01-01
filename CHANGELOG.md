@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.4.5 — 2027-01-01
+
+- Perbaikan CI `npm audit` signer: `es-toolkit` 1.45.1 transitif
+  via `@walletconnect/core` rentan GHSA-mc5p-3gj7-h877
+  (>=1.26.0 <1.53.1), di-override terpin ke 1.53.1 di
+  `signer/package.json` + lockfile (integrity tercatat). Audit CI
+  tetap `--audit-level=high`, tidak dilonggarkan. Tes regresi
+  mengunci semua salinan `es-toolkit` di lockfile di atas versi
+  aman.
+
 ## 1.4.4 — 2027-01-01
 
 - Perbaikan CI `npm audit` signer: `ws` transitif bawaan ethers
