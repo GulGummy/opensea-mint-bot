@@ -25,19 +25,17 @@ gerbang sebelum satu transaksi pun dibuat:
   $0,10) boleh naik sesuai fee_flex_percent (bawaan 100% = maks
   $0,20) supaya gwei lebih besar, tetapi tidak pernah melewati
   sisa ruang cap total mint+gas;
-- multi-wallet maks 10 mint barengan paralel bila config
-  ``key_files`` diisi (daftar file key burner izin 600 lokal di
-  luar repo; ``key_file`` lama = satu wallet). Key sama ditolak,
-  tiap wallet nonce/cap/budget/state sendiri, hasil per wallet,
-  satu wallet gagal tidak menghentikan wallet lain;
+- Radar cukup SATU wallet burner (config ``key_file``, file key
+  izin 600 lokal di luar repo). Multi-wallet maks 10 hanya untuk
+  bot link target/watcher, bukan Radar;
 - state persisten + lock proses: drop yang sudah diklaim/dimint
-  per wallet tidak dimint ulang sesudah restart; klaim basi yang
+  wallet Radar tidak dimint ulang sesudah restart; klaim basi yang
   hasil tx-nya tidak diketahui TIDAK dicoba ulang otomatis
   (anti dobel);
-- budget harian PER WALLET direservasi worst-case (harga mint +
+- budget harian wallet Radar direservasi worst-case (harga mint +
   gas terburuk) plus satu slot mint SEBELUM broadcast dan disimpan
-  persisten: tx unknown/timeout tetap memakan budget + slot wallet
-  itu (lintas hari, sesudah restart) sampai outcome pasti sukses
+  persisten: tx unknown/timeout tetap memakan budget + slot
+  (lintas hari, sesudah restart) sampai outcome pasti sukses
   (reservasi jadi spent) atau gagal final (reservasi dilepas;
   revert mencatat worst-case sebagai spent karena gas terbakar).
   Kandidat lain ronde itu berhenti bila ada sukses/unknown.
@@ -58,7 +56,6 @@ import threading
 import sys
 import time
 import unicodedata
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
@@ -69,8 +66,7 @@ from .config import (ALLOWED_OPENSEA_API_KEY_ENVS,
                      ALLOWED_WEBHOOK_URL_ENVS, Config, SafetyError,
                      validate_slug, validate_url)
 from .hide import load_api_key
-from .keys import (MAX_WALLETS, load_private_key,
-                   load_private_keys, validate_wallet_keys)
+from .keys import load_private_key
 from .notify import notify_result, safe_error
 from .pinned_http import (PinnedHttpError, network_mode_note,
                           pinned_request)
@@ -96,7 +92,7 @@ class WalletInitError(RadarError):
     """Init satu wallet gagal (alamat/rpc_factory/MintBot).
 
     Dipisah dari RadarError biasa supaya hasil wallet itu status
-    "error", bukan "skipped", dan wallet lain tetap lanjut.
+    "error", bukan "skipped", dengan ringkasan teredaksi.
     """
 
 
@@ -156,13 +152,10 @@ class RadarConfig:
     require_social_link: bool = True
     gas_limit: int = 300000
     auto_mint: bool = False
-    # Satu wallet lama (file key burner izin 600 lokal).
+    # Radar cukup satu wallet: file key burner izin 600 lokal di
+    # luar repo. Key tidak pernah masuk config JSON/GitHub, hanya
+    # path lokal. Multi-wallet maks 10 hanya bot link/watcher.
     key_file: str = ""
-    # Multi-wallet: daftar file key burner izin 600 lokal di luar
-    # repo, MAKS 10 wallet mint barengan paralel. Bila diisi,
-    # key_file tidak boleh ikut diisi (sumber wallet ambigu).
-    # Key tidak pernah masuk config JSON/GitHub, hanya path lokal.
-    key_files: list = field(default_factory=list)
     max_mints_per_day: int = 3
     max_daily_usd: str = "9"
     max_attempts_per_drop: int = 2
@@ -311,23 +304,8 @@ class RadarConfig:
         if self.webhook_url:
             validate_url(self.webhook_url, "webhook",
                          allow_local=bool(self.allow_local_webhook))
-        if not isinstance(self.key_files, list) or not all(
-                isinstance(p, str) and p for p in self.key_files):
-            raise RadarError("key_files harus daftar path string")
-        self.key_files = [os.path.normpath(os.path.expanduser(p))
-                          for p in self.key_files]
-        if len(set(self.key_files)) != len(self.key_files):
-            raise RadarError("key_files tidak boleh duplikat")
-        if len(self.key_files) > MAX_WALLETS:
-            raise RadarError(
-                "key_files maks %d wallet mint barengan, config "
-                "membawa %d; kurangi daftar wallet"
-                % (MAX_WALLETS, len(self.key_files)))
-        if self.key_files and self.key_file:
-            raise RadarError(
-                "isi key_files (multi-wallet maks %d) ATAU "
-                "key_file (satu wallet), jangan dua-duanya"
-                % MAX_WALLETS)
+        if not isinstance(self.key_file, str):
+            raise RadarError("key_file harus path string satu wallet")
         return self
 
 
@@ -336,6 +314,11 @@ def load_radar_config(path):
         raw = json.load(fh)
     if not isinstance(raw, dict):
         raise RadarError("config radar harus object JSON")
+    if "key_files" in raw:
+        raise RadarError(
+            "Radar sekarang cukup 1 wallet: hapus key_files dan "
+            "isi key_file satu wallet; multi-wallet maks 10 hanya "
+            "untuk bot link target/watcher")
     known = {f for f in RadarConfig.__dataclass_fields__}
     unknown = set(raw) - known
     if unknown:
@@ -601,27 +584,27 @@ class RadarState:
 # --- radar ------------------------------------------------------------------
 
 class NftRadar:
+    """Radar satu wallet burner; multi-wallet hanya bot/watcher."""
+
     def __init__(self, cfg, api, rpc_factory=None, private_key=None,
-                 private_keys=None, log=print, now=time.time,
-                 sleep=time.sleep, poster=None, broadcast=False,
-                 dry_run=False, verbose=False, state=None):
+                 log=print, now=time.time, sleep=time.sleep,
+                 poster=None, broadcast=False, dry_run=False,
+                 verbose=False, state=None):
         self.cfg = cfg.validate()
         self.api = api
         self.rpc_factory = rpc_factory or self._default_rpc
-        if private_keys is None:
-            private_keys = [private_key] if private_key else []
-        elif private_key:
-            raise RadarError(
-                "isi private_keys (multi-wallet) atau private_key "
-                "(satu wallet), jangan dua-duanya")
-        # Maks 10 + key sama ditolak; urutan config dipertahankan.
-        self.private_keys = validate_wallet_keys(
-            list(private_keys), context="radar multi-wallet")
-        self.private_key = self.private_keys[0] \
-            if self.private_keys else None
-        self.senders = [private_to_address(k)
-                        for k in self.private_keys]
-        self.sender = self.senders[0] if self.senders else ""
+        self.private_key = private_key
+        # Init alamat wallet tunggal tetap aman: private_to_address
+        # gagal tidak menjatuhkan konstruktor/Radar; status error
+        # teredaksi disimpan untuk ringkasan startup + hasil mint.
+        self.sender = ""
+        self.sender_error = ""
+        if private_key:
+            try:
+                self.sender = private_to_address(private_key)
+            except Exception as err:
+                self.sender_error = safe_error(
+                    err, secrets=(private_key,))[:300]
         self._state_lock = threading.Lock()
         self._log_lock = threading.Lock()
         self.log = log
@@ -634,6 +617,19 @@ class NftRadar:
         self.state = state or RadarState(cfg.state_file)
         self._stop = False
 
+    def wallet_summary(self):
+        """Ringkasan wallet startup aman: alamat publik, atau status
+        error init teredaksi. Tidak pernah memuat key/token."""
+        if not self.private_key:
+            return "(tanpa key)"
+        if self.sender:
+            return "wallet %s" % self.sender
+        return "wallet error init: %s" % (
+            safe_error(self.sender_error)[:300] or "gagal")
+
+    def stop(self):
+        self._stop = True
+
     def _default_rpc(self, chain):
         _cid, default_url = CHAINS[chain]
         url = self.cfg.rpc_urls.get(chain) or default_url
@@ -642,9 +638,6 @@ class NftRadar:
                 "RPC chain %s belum diisi operator (tidak ada RPC "
                 "publik bawaan); isi rpc_urls.%s" % (chain, chain))
         return RpcClient(url)
-
-    def stop(self):
-        self._stop = True
 
     def _sleep(self, seconds):
         remaining = float(seconds)
@@ -913,13 +906,12 @@ class NftRadar:
 
     # -- mint ----------------------------------------------------------
     def _record_key(self, plan, sender):
-        """Kunci state per drop PER WALLET (anti dobel sendiri)."""
+        """Kunci state per drop untuk wallet Radar (anti dobel)."""
         return "%s:%s" % (plan["key"], sender.lower())
 
     def _record_for(self, plan, sender, create=False):
-        """Record drop wallet ini. Record lama satu-wallet (kunci
-        tanpa wallet) hanya berlaku untuk wallet pemiliknya di
-        field wallet; wallet lain tidak ikut terkunci record lama."""
+        """Record drop wallet Radar. Record lama (kunci tanpa
+        wallet) hanya berlaku bila field wallet-nya cocok."""
         key = self._record_key(plan, sender)
         record = self.state.data["drops"].get(key)
         if record is None:
@@ -927,7 +919,7 @@ class NftRadar:
             if legacy is not None and str(
                     legacy.get("wallet") or "").lower() \
                     == sender.lower():
-                # Migrasi record lama ke kunci per wallet.
+                # Migrasi record lama ke kunci wallet Radar.
                 record = self.state.data["drops"].pop(plan["key"])
                 self.state.data["drops"][key] = record
         if record is None and create:
@@ -936,14 +928,11 @@ class NftRadar:
         return key, record
 
     def _daily(self, now, sender=None):
-        """Bucket harian PER WALLET + agregat hari untuk laporan.
+        """Bucket harian wallet Radar + agregat hari untuk laporan.
 
-        max_mints_per_day/max_daily_usd berlaku per wallet: 10
-        wallet masing-masing punya budget/slot sendiri. Bucket
-        lama tanpa wallets dianggap milik wallet pertama yang
-        menyentuhnya hanya bila agregatnya belum terpetakan --
-        demi keamanan budget lama tetap dihitung agregat dan
-        dipetakan ke sender pemanggil pertama."""
+        Bentuk wallets dipertahankan untuk migrasi state lama;
+        Radar sekarang hanya memakai satu wallet. Budget lama
+        dipetakan ke wallet Radar supaya tidak reset diam-diam."""
         day = datetime.fromtimestamp(now, timezone.utc).strftime(
             "%Y-%m-%d")
         daily = self.state.data["daily"].setdefault(
@@ -975,11 +964,10 @@ class NftRadar:
             + spent_delta)
 
     def _active_reservations(self, sender=None):
-        """(slot, USD) reservasi outcome belum pasti, per wallet
-        bila sender diisi. Dari record persisten, bukan bucket
-        harian: tx unknown kemarin tetap memakan budget + slot
-        wallet itu hari ini sampai outcome pasti, sesudah restart
-        juga. Wallet lain tidak ikut terkunci."""
+        """(slot, USD) reservasi outcome belum pasti wallet Radar.
+        Dari record persisten: tx unknown kemarin tetap memakan
+        budget + slot hari ini sampai outcome pasti, sesudah
+        restart juga."""
         count = 0
         total = Decimal(0)
         for record in self.state.data["drops"].values():
@@ -1121,48 +1109,38 @@ class NftRadar:
         notify_result(self.cfg, {**result, "label": label},
                       log=lambda _m: None, poster=self.poster)
 
-    def _wallet_result(self, plan, sender, index, status, **extra):
+    def _wallet_result(self, plan, status, **extra):
         result = {"status": status, "slug": plan["slug"],
                   "label": plan["slug"], "chain": plan["chain"],
-                  "contract": plan["contract"], "wallet": sender,
-                  "wallet_index": index + 1,
-                  "wallet_count": len(self.private_keys)}
+                  "contract": plan["contract"], "wallet": self.sender}
         result.update(extra)
         return result
 
-    def _prepare_attempt(self, plan, now, index, private_key):
-        """Siapkan satu wallet (paralel aman): cek state/budget
-        wallet ini, precheck on-chain, simulasi, estimasi worst-case.
-        Return (context, result): tepat satu bukan None. State hanya
-        dibaca di sini; klaim/reservasi ditulis berurutan sesudahnya
-        supaya 10 wallet tidak balapan menulis state."""
+    def _prepare_attempt(self, plan, now):
+        """Siapkan wallet Radar tunggal: cek state/budget, precheck
+        on-chain, simulasi, estimasi worst-case. Return (context,
+        result): tepat satu bukan None."""
         cfg = self.cfg
-        try:
-            sender = private_to_address(private_key)
-        except Exception as err:
+        private_key, sender = self.private_key, self.sender
+        if self.sender_error:
             raise WalletInitError(
-                "init wallet gagal: %s"
-                % safe_error(err, secrets=(private_key,))) from err
+                "init wallet gagal: %s" % self.sender_error)
         _key, record = self._record_for(plan, sender)
         record = record or {}
         if record.get("status") in ("minted", "claimed", "unknown",
                                     "exhausted"):
-            return None, self._wallet_result(
-                plan, sender, index, "skipped-" + record["status"])
+            return None, self._wallet_result(plan, "skipped-" + record["status"])
         attempts = int(record.get("attempts") or 0)
         if attempts >= cfg.max_attempts_per_drop:
-            return None, self._wallet_result(
-                plan, sender, index, "exhausted")
+            return None, self._wallet_result(plan, "exhausted")
         if record.get("next_retry_at") \
                 and now < float(record["next_retry_at"]):
-            return None, self._wallet_result(
-                plan, sender, index, "cooldown")
+            return None, self._wallet_result(plan, "cooldown")
         _day, daily = self._daily(now, sender)
         reserved_slots, _reserved_usd = self._active_reservations(sender)
         if int(daily.get("mints") or 0) + reserved_slots \
                 >= cfg.max_mints_per_day:
-            return None, self._wallet_result(
-                plan, sender, index, "daily-limit")
+            return None, self._wallet_result(plan, "daily-limit")
         mint_cfg, cap_native = self._mint_cfg(plan)
         try:
             rpc = self.rpc_factory(plan["chain"])
@@ -1174,8 +1152,7 @@ class NftRadar:
 
         def wallet_log(message):
             with self._log_lock:
-                self.log("[wallet %d %s] %s"
-                         % (index + 1, sender, message))
+                self.log("[wallet %s] %s" % (sender, message))
 
         try:
             bot = MintBot(mint_cfg, rpc, private_key, log=wallet_log,
@@ -1218,66 +1195,51 @@ class NftRadar:
                      * _decimal(cfg.native_usd_prices[plan["chain"]],
                                 "native_usd_prices"))
         return {
-            "index": index, "private_key": private_key,
+            "private_key": private_key,
             "sender": sender, "attempts": attempts, "bot": bot,
             "value": value, "worst_usd": worst_usd,
         }, None
 
-    def _reserve_attempts(self, plan, now, contexts):
-        """Klaim + reservasi budget/slot PER WALLET sebelum broadcast.
-
-        Ditulis berurutan satu save: tiap wallet dicek budget
-        hariannya sendiri (spent + reservasi unknown wallet itu +
-        worst-case ini). Wallet yang kena limit/budget tidak
-        menghentikan wallet lain. Return (siap_broadcast, hasil)."""
+    def _reserve_attempt(self, plan, now, ctx):
+        """Klaim + reservasi budget/slot wallet Radar sebelum
+        broadcast. Return (ctx_siap, None) atau (None, hasil_limit).
+        Reservasi unknown tetap mengunci budget+slot sampai outcome
+        pasti."""
         cfg = self.cfg
-        ready, results = [], []
+        sender = ctx["sender"]
         with self._state_lock:
-            for ctx in contexts:
-                sender = ctx["sender"]
-                _key, record = self._record_for(plan, sender,
-                                                create=True)
-                if record.get("status") in (
-                        "minted", "claimed", "unknown", "exhausted"):
-                    results.append(self._wallet_result(
-                        plan, sender, ctx["index"],
-                        "skipped-" + record["status"]))
-                    continue
-                _day, daily = self._daily(now, sender)
-                reserved_slots, reserved_usd = \
-                    self._active_reservations(sender)
-                if int(daily.get("mints") or 0) + reserved_slots \
-                        >= cfg.max_mints_per_day:
-                    results.append(self._wallet_result(
-                        plan, sender, ctx["index"], "daily-limit"))
-                    continue
-                if _decimal(daily.get("spent_usd") or "0",
-                            "daily.spent") + reserved_usd \
-                        + ctx["worst_usd"] > cfg.daily_cap_usd:
-                    results.append(self._wallet_result(
-                        plan, sender, ctx["index"], "daily-budget"))
-                    continue
-                record.update(
-                    status="claimed", attempts=ctx["attempts"] + 1,
-                    claimed_at=now, updated_at=now, wallet=sender,
-                    slug=plan["slug"], chain=plan["chain"],
-                    contract=plan["contract"],
-                    reservation_active=True,
-                    reservation_released=False,
-                    reserved_usd=str(ctx["worst_usd"]),
-                    reserved_at=now)
-                ctx["record"] = record
-                ready.append(ctx)
-            if ready:
-                self.state.save()
-        return ready, results
+            _key, record = self._record_for(plan, sender, create=True)
+            if record.get("status") in (
+                    "minted", "claimed", "unknown", "exhausted"):
+                return None, self._wallet_result(
+                    plan, "skipped-" + record["status"])
+            _day, daily = self._daily(now, sender)
+            reserved_slots, reserved_usd = \
+                self._active_reservations(sender)
+            if int(daily.get("mints") or 0) + reserved_slots \
+                    >= cfg.max_mints_per_day:
+                return None, self._wallet_result(plan, "daily-limit")
+            if _decimal(daily.get("spent_usd") or "0",
+                        "daily.spent") + reserved_usd \
+                    + ctx["worst_usd"] > cfg.daily_cap_usd:
+                return None, self._wallet_result(plan, "daily-budget")
+            record.update(
+                status="claimed", attempts=ctx["attempts"] + 1,
+                claimed_at=now, updated_at=now, wallet=sender,
+                slug=plan["slug"], chain=plan["chain"],
+                contract=plan["contract"], reservation_active=True,
+                reservation_released=False,
+                reserved_usd=str(ctx["worst_usd"]), reserved_at=now)
+            ctx["record"] = record
+            self.state.save()
+        return ctx, None
 
     def _execute_attempt(self, plan, now, ctx):
         """Broadcast satu wallet; finalisasi state di bawah lock.
 
-        Unknown: reservasi budget+slot wallet ini TIDAK dilepas.
-        Gagal final: reservasi dilepas (revert = worst-case spent).
-        Sukses: reservasi jadi spent+slot hari outcome wallet ini."""
+        Unknown: reservasi budget+slot TIDAK dilepas. Gagal final:
+        reservasi dilepas (revert = worst-case spent). Sukses:
+        reservasi jadi spent+slot hari outcome."""
         cfg = self.cfg
         sender, worst_usd = ctx["sender"], ctx["worst_usd"]
         try:
@@ -1312,8 +1274,7 @@ class NftRadar:
                         record["status"] = "exhausted"
                 self.state.save()
             result = self._wallet_result(
-                plan, sender, ctx["index"],
-                "unknown" if unknown else "error",
+                plan, "unknown" if unknown else "error",
                 error=safe_error(
                     err, secrets=(ctx.get("private_key"),))[:300])
             with self._log_lock:
@@ -1335,98 +1296,65 @@ class NftRadar:
         result = {**result, "slug": plan["slug"],
                   "label": plan["slug"], "chain": plan["chain"],
                   "contract": plan["contract"], "wallet": sender,
-                  "wallet_index": ctx["index"] + 1,
-                  "wallet_count": len(self.private_keys),
                   "estimated_total_usd": str(worst_usd)}
         with self._log_lock:
             self._report_result(result)
         return result
 
     def _attempt_plan(self, plan, now):
-        """Mint satu drop dengan semua wallet (maks 10) barengan.
+        """Mint satu drop dengan satu wallet Radar. Return [hasil].
 
-        Persiapan paralel, reservasi berurutan per wallet, broadcast
-        paralel. Satu wallet gagal/unknown tidak menghentikan wallet
-        lain. Return hasil per wallet urutan config."""
-        if not self.private_keys:
-            raise RadarError("private key wallet agent tidak tersedia")
-        indexed = list(enumerate(self.private_keys))
-
-        def prepare(item):
-            index, private_key = item
-            sender = ""
-            # SEMUA init di dalam try (alamat di sini, rpc_factory
-            # + MintBot di _prepare_attempt): satu wallet gagal
-            # init jadi status error wallet itu saja, wallet lain
-            # tetap lanjut dan hasil mereka tidak hilang.
-            try:
-                sender = private_to_address(private_key)
-                ctx, result = self._prepare_attempt(
-                    plan, now, index, private_key)
-            except WalletInitError as err:
-                result = self._wallet_result(
-                    plan, sender, index, "error",
-                    error=safe_error(
-                        err, secrets=(private_key,))[:300])
-                notify_result(self.cfg, result,
-                              log=lambda _m: None,
-                              poster=self.poster)
-                return None, result
-            except Exception as err:
-                return None, self._wallet_result(
-                    plan, sender, index, "skipped",
-                    error=safe_error(
-                        err, secrets=(private_key,))[:300])
-            return ctx, result
-
-        with ThreadPoolExecutor(
-                max_workers=min(MAX_WALLETS, len(indexed))) as pool:
-            prepared = list(pool.map(prepare, indexed))
-        contexts = [ctx for ctx, _r in prepared if ctx is not None]
-        results = [r for _ctx, r in prepared if r is not None]
+        Init alamat/rpc/MintBot gagal jadi status error teredaksi,
+        bukan menjatuhkan Radar."""
+        if not self.private_key:
+            raise RadarError("private key wallet Radar tidak tersedia")
+        try:
+            ctx, result = self._prepare_attempt(plan, now)
+        except WalletInitError as err:
+            result = self._wallet_result(
+                plan, "error",
+                error=safe_error(
+                    err, secrets=(self.private_key,))[:300])
+            notify_result(self.cfg, result, log=lambda _m: None,
+                          poster=self.poster)
+            return [result]
+        except Exception as err:
+            return [self._wallet_result(
+                plan, "skipped",
+                error=safe_error(
+                    err, secrets=(self.private_key,))[:300])]
+        if result is not None:
+            return [result]
         if self.dry_run or not self.broadcast \
                 or not self.cfg.auto_mint:
             with self._state_lock:
-                for ctx in contexts:
-                    _key, record = self._record_for(
-                        plan, ctx["sender"], create=True)
-                    fingerprint = "%s:%s:%s" % (
-                        plan["start_time"], plan["price_wei"],
-                        ctx["value"])
-                    if record.get("dry_run_fingerprint") == fingerprint:
-                        results.append(self._wallet_result(
-                            plan, ctx["sender"], ctx["index"],
-                            "skipped-dry-run-reported"))
-                        continue
-                    record["dry_run_fingerprint"] = fingerprint
-                    record.setdefault("wallet", ctx["sender"])
-                    record.setdefault("slug", plan["slug"])
-                    result = self._wallet_result(
-                        plan, ctx["sender"], ctx["index"], "dry-run",
-                        value_wei=ctx["value"],
-                        quantity=self.cfg.quantity,
-                        estimated_total_usd=str(ctx["worst_usd"]))
-                    results.append(result)
-                    self._report_result(result)
-                if contexts:
-                    self.state.save()
-            return sorted(results, key=lambda r: r["wallet_index"])
-        ready, reserve_results = self._reserve_attempts(
-            plan, now, contexts)
-        results.extend(reserve_results)
-        if ready:
-            with ThreadPoolExecutor(
-                    max_workers=min(MAX_WALLETS, len(ready))) as pool:
-                results.extend(pool.map(
-                    lambda ctx: self._execute_attempt(plan, now, ctx),
-                    ready))
-        return sorted(results, key=lambda r: r["wallet_index"])
+                _key, record = self._record_for(
+                    plan, ctx["sender"], create=True)
+                fingerprint = "%s:%s:%s" % (
+                    plan["start_time"], plan["price_wei"], ctx["value"])
+                if record.get("dry_run_fingerprint") == fingerprint:
+                    return [self._wallet_result(
+                        plan, "skipped-dry-run-reported")]
+                record["dry_run_fingerprint"] = fingerprint
+                record.setdefault("wallet", ctx["sender"])
+                record.setdefault("slug", plan["slug"])
+                result = self._wallet_result(
+                    plan, "dry-run", value_wei=ctx["value"],
+                    quantity=self.cfg.quantity,
+                    estimated_total_usd=str(ctx["worst_usd"]))
+                self._report_result(result)
+                self.state.save()
+            return [result]
+        ready, result = self._reserve_attempt(plan, now, ctx)
+        if result is not None:
+            return [result]
+        return [self._execute_attempt(plan, now, ready)]
 
     def _attempt_mint(self, plan, now):
-        """Kompatibilitas lama: hasil wallet pertama / satu wallet."""
+        """Hasil wallet Radar tunggal untuk satu drop."""
         results = self._attempt_plan(plan, now)
         return results[0] if results else self._wallet_result(
-            plan, self.sender, 0, "skipped")
+            plan, "skipped")
 
 
     # -- ronde ---------------------------------------------------------
@@ -1521,8 +1449,7 @@ class NftRadar:
                              % (plan["slug"], plan["start_time"]))
                 continue
             try:
-                # Semua wallet (maks 10) mint drop ini barengan
-                # paralel; hasil per wallet.
+                # Radar satu wallet mint drop ini.
                 plan_results = self._attempt_plan(plan, now)
             except Exception as err:
                 plan_results = [{
@@ -1536,10 +1463,9 @@ class NftRadar:
             results.extend(plan_results)
             if any(r.get("status") in ("success", "unknown")
                    for r in plan_results):
-                # Satu drop per ronde; sukses/unknown wallet mana
-                # pun menghentikan kandidat lain ronde ini.
-                # Reservasi unknown tetap mengunci budget+slot
-                # wallet itu sampai outcome pasti.
+                # Satu drop per ronde; sukses/unknown menghentikan
+                # kandidat lain. Reservasi unknown tetap mengunci
+                # budget+slot sampai outcome pasti.
                 break
         self.log("radar ronde selesai: %d drop dilihat, %d kandidat "
                  "lolos filter" % (len(items), len(plans)))
@@ -1644,16 +1570,11 @@ def main(argv=None, api=None, rpc_factory=None, now=time.time,
             api_key = os.environ.get(cfg.opensea_api_key_env, "").strip() \
                 or load_api_key(cfg.api_key_file)
             api = RadarApi(api_key)
-        private_keys = []
+        private_key = None
         if cfg.auto_mint or args.dry_run:
             try:
-                if cfg.key_files:
-                    # Multi-wallet maks 10, file izin 600 lokal,
-                    # key sama ditolak.
-                    private_keys = load_private_keys(
-                        cfg.key_files, context="radar multi-wallet")
-                else:
-                    private_keys = [load_private_key(cfg.key_file)]
+                # Radar cukup satu wallet burner dari key_file.
+                private_key = load_private_key(cfg.key_file)
             except (ValueError, PermissionError, OSError) as err:
                 if args.broadcast:
                     print("berhenti: %s" % err, file=sys.stderr)
@@ -1664,22 +1585,20 @@ def main(argv=None, api=None, rpc_factory=None, now=time.time,
         print("berhenti: %s" % err, file=sys.stderr)
         return 2
     radar = NftRadar(cfg, api, rpc_factory=rpc_factory,
-                     private_keys=private_keys, now=now, sleep=sleep,
+                     private_key=private_key, now=now, sleep=sleep,
                      broadcast=args.broadcast and not args.dry_run,
                      dry_run=args.dry_run, verbose=args.verbose)
     print("NFT Radar: %d chain dipantau (mengikuti drop target "
-          "API), quantity %d/wallet, cap total $%s/tx/wallet, "
-          "batas fee awal %s flex %s%%, maks %d mint/hari/wallet, "
-          "budget harian $%s/wallet, auto_mint %s, %d/%d wallet "
-          "mint barengan paralel: %s"
+          "API), quantity %d, cap total $%s/tx, batas fee awal %s "
+          "flex %s%%, maks %d mint/hari, budget harian $%s, "
+          "auto_mint %s, 1 wallet: %s"
           % (len(cfg.chains), cfg.quantity, cfg.cap_usd,
              ("$%s" % cfg.initial_fee_usd)
              if cfg.initial_fee_usd is not None else "separuh sisa cap",
              cfg.fee_flex_percent, cfg.max_mints_per_day,
              cfg.daily_cap_usd,
              "NYALA" if args.broadcast and not args.dry_run else "mati",
-             len(radar.senders), MAX_WALLETS,
-             ", ".join(radar.senders) or "(tanpa key)"))
+             radar.wallet_summary()))
     if real_api:
         # Probe DNS saja (tidak konek, nilai proxy tidak dicetak):
         # VM fake-IP + proxy env terdeteksi otomatis, gagal probe

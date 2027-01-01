@@ -160,9 +160,11 @@ auto-mint/auto-policy dinyalakan:
    fleksibel 100%: batas fee/gwei boleh naik maks 2x batas awal
    (mis. fee awal $0,10 boleh $0,20) supaya gwei lebih besar saat
    FCFS, tetapi hanya bila mint+fee tetap di dalam cap total.
-5. **Berapa wallet yang dipakai mint barengan?** Multi-wallet
-   maks 10 wallet burner mint barengan paralel; tanya pemilik mau
-   pakai berapa (1-10) dan wallet mana saja. Jangan membuat atau
+5. **Berapa wallet yang dipakai mint barengan?** Hanya untuk bot
+   link target/watcher: multi-wallet maks 10 wallet burner mint
+   barengan paralel; tanya pemilik mau pakai berapa (1-10) dan
+   wallet mana saja. **Radar cukup 1 wallet**, tidak perlu tanya
+   jumlah wallet untuk Radar. Jangan membuat atau
    mengisi wallet tambahan diam-diam. Cap total, budget harian,
    dan slot berlaku **per wallet**, jadi 10 wallet berarti total
    paparan bisa 10x cap per wallet — sebutkan itu saat konfirmasi.
@@ -176,7 +178,8 @@ Aturannya keras:
   mati** sampai pemilik menjawab pertanyaan itu dan policy-nya
   ditulis eksplisit dari jawaban tersebut.
 - Ulangi ringkasannya (cap total, jumlah, chain target, batas fee
-  awal + fleksibel, jumlah wallet dari maks 10) dan minta
+  awal + fleksibel, jumlah wallet bot/watcher dari maks 10;
+  Radar 1 wallet) dan minta
   konfirmasi pemilik sebelum menyalakan apa pun yang otomatis.
 - Kalau pemilik belum menjawab, berhenti di dry-run/manual approval.
   Jangan menebak cap dari harga drop, saldo wallet, atau obrolan
@@ -186,8 +189,9 @@ Contoh pertanyaan ke pemilik: "Cap total per transaksi berapa
 (harga mint + gas, keras tidak boleh lewat)? Mau mint berapa biji?
 Chain fleksibel ikut link/API target atau chain tertentu saja?
 Batas fee awal berapa dan boleh naik fleksibel 100% (maks 2x)
-selama total tetap di dalam cap? Berapa wallet dipakai mint
-barengan (maks 10 wallet)?"
+selama total tetap di dalam cap? Untuk bot link/watcher berapa
+wallet dipakai mint barengan (maks 10 wallet)? Radar cukup
+1 wallet."
 
 ## Tutor singkat
 
@@ -297,8 +301,10 @@ link target di config lalu bilang ke agen "pakai semua wallet":
 agen menjalankan `--all-wallets` supaya semua wallet terkonfigurasi
 mint **barengan paralel**, bukan antre satu-satu. Mau sebagian
 saja: `--wallet-count N` (1-10) memakai N wallet pertama.
-Lebih dari 10 wallet ditolak keras di config, CLI, watcher, dan
-Radar; key sama dari file berbeda juga ditolak. Tiap wallet punya
+Lebih dari 10 wallet ditolak keras di config bot, CLI, dan
+watcher; key sama dari file berbeda juga ditolak. **Radar tidak
+ikut multi-wallet: Radar cukup 1 wallet** (`key_file` di config
+Radar). Tiap wallet bot/watcher punya
 nonce, `quantity`, cap value/fee/total mint+gas, dan batas per
 wallet drop sendiri-sendiri; satu wallet gagal/unknown tidak
 menghentikan wallet lain, hasil dilaporkan per wallet
@@ -472,16 +478,12 @@ dikenal bot; persempit ke daftar chain tertentu hanya bila pemilik
 memintanya. Isi sendiri terutama `native_usd_prices` per chain
 (harga native token dalam USD, perbarui berkala; chain tanpa harga
 tidak akan auto-mint), `rpc_urls` untuk chain tanpa RPC bawaan,
-wallet burner izin 600, dan batas harian. Wallet Radar:
-`key_files` untuk multi-wallet **maks 10 wallet mint barengan
-paralel** (contoh config), atau `key_file` lama untuk satu wallet;
-jangan isi dua-duanya. Tiap wallet nonce/cap/budget harian/slot/
-state anti-dobel sendiri, hasil per wallet, satu wallet
-gagal/unknown tidak menghentikan wallet lain pada drop yang sama,
-dan reservasi unknown tetap mengunci budget+slot wallet itu.
-Cap bawaan
-contoh adalah **total harga mint + gas terburuk <= $3 per transaksi
-per wallet** (`max_total_usd`; 10 wallet = paparan maks 10x itu),
+wallet burner izin 600, dan batas harian. **Radar cukup
+1 wallet**: isi `key_file` satu file key burner izin 600 lokal;
+config lama `key_files` ditolak dengan pesan migrasi. Multi-wallet
+maks 10 hanya untuk bot link target/watcher. Cap bawaan contoh
+adalah **total harga mint + gas terburuk <= $3 per transaksi**
+(`max_total_usd`),
 ditegakkan lewat cap value + cap total fee + cap
 total mint+gas bot. `initial_max_fee_usd` adalah batas fee awal
 (contoh $0,10) dan `fee_flex_percent: 100` mengizinkannya naik maks

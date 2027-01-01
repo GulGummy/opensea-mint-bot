@@ -124,9 +124,11 @@ auto-mint/auto-policy:
    flex is 100%: the fee/gwei limit may rise to at most 2x the
    initial limit (e.g. $0.10 -> $0.20) for larger FCFS gwei, only
    while mint+fee stays inside the total cap.
-5. **How many wallets mint together?** Multi-wallet is capped at
-   max 10 wallets minting in parallel; ask the owner how many
-   (1-10) and which wallets. Never create or fund extra wallets
+5. **How many wallets mint together?** Only for the target-link
+   bot/watcher: multi-wallet is capped at max 10 wallets minting
+   in parallel; ask the owner how many (1-10) and which wallets.
+   **Radar uses exactly 1 wallet**; do not ask a wallet count for
+   Radar. Never create or fund extra wallets
    silently. The total cap, daily budget, and slots apply **per
    wallet**, so 10 wallets means up to 10x the per-wallet exposure
    — say so when confirming.
@@ -140,8 +142,8 @@ Hard rules:
   off** until the owner answers those questions and the policy is
   written explicitly from those answers.
 - Repeat the summary back (total cap, quantity, target chain,
-  initial fee limit + flex, wallet count out of max 10 wallets)
-  and get the
+  initial fee limit + flex, bot/watcher wallet count out of max
+  10 wallets; Radar 1 wallet) and get the
   owner's confirmation before enabling anything automatic.
 - If the owner has not answered, stop at dry-run/manual approval.
   Do not guess a cap from the drop price, wallet balance, or
@@ -151,8 +153,9 @@ Example question for the owner: "What total cap per transaction
 (mint price + gas, hard, never exceeded)? How many mints? Flexible
 chain following the mint link/API, or specific chains only? What
 initial fee limit, and may it flex 100% (at most 2x) while the
-total stays inside the cap? How many wallets mint together
-(max 10 wallets)?"
+total stays inside the cap? For the target-link bot/watcher, how
+many wallets mint together (max 10 wallets)? Radar uses
+1 wallet."
 
 ## Quick start
 
@@ -192,9 +195,11 @@ command.
   tell your agent "use all wallets": it runs `--all-wallets` so
   every configured wallet mints **together in parallel**, not one
   by one. For a subset, `--wallet-count N` (1-10) uses the first N
-  wallets. More than 10 wallets is hard-rejected in config, CLI,
-  watcher, and Radar; the same key in different files is rejected
-  too. Each wallet has its own nonce, quantity, value/fee/total
+  wallets. More than 10 wallets is hard-rejected in bot config,
+  CLI, and watcher; the same key in different files is rejected
+  too. **Radar is not multi-wallet: Radar uses exactly 1 wallet**
+  (`key_file` in the Radar config). Each bot/watcher wallet has
+  its own nonce, quantity, value/fee/total
   mint+gas caps, and drop per-wallet limit; one wallet failing or
   going unknown does not stop the others, and results are reported
   per wallet (`wallet_index`/`wallet_count`). One OpenSea account
@@ -266,16 +271,12 @@ whose official SeaDrop the bot knows; narrow it to a specific list
 only if the owner asks. Fill in `native_usd_prices` per chain
 yourself (native token USD price, refreshed regularly; a chain
 without a price never auto-mints), `rpc_urls` for chains without a
-default RPC, `600` burner wallet(s), and daily limits. Radar
-wallets: `key_files` for multi-wallet **max 10 wallets minting in
-parallel** (example config), or the legacy single-wallet
-`key_file`; never set both. Each wallet has its own nonce, caps,
-daily budget/slots, and anti-double state, results are per wallet,
-one wallet failing or going unknown does not stop the others on
-the same drop, and an unknown reservation keeps locking that
-wallet's budget+slot. The
-example cap is **worst-case mint price + gas <= $3 per transaction
-per wallet** (10 wallets = up to 10x that exposure)
+default RPC, one `600` burner wallet, and daily limits.
+**Radar uses exactly 1 wallet**: set `key_file` to one local
+`600` burner key file; a legacy `key_files` config is rejected
+with a migration message. Multi-wallet max 10 is only for the
+target-link bot/watcher. The example cap is **worst-case mint
+price + gas <= $3 per transaction**
 (`max_total_usd`), enforced through the bot value cap + total-fee
 cap + total mint+gas cap. `initial_max_fee_usd` is the initial fee
 limit (example $0.10) and `fee_flex_percent: 100` lets it rise to

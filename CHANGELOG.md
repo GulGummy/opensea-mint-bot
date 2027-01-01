@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.7.2 — 2027-01-01
+
+- Radar disederhanakan kembali cukup 1 wallet: config Radar hanya
+  `key_file` satu wallet (config lama `key_files` ditolak dengan
+  pesan migrasi), konstruktor/jalur attempt Radar satu wallet
+  tanpa pool multi-wallet. Multi-wallet maks 10 tetap hanya untuk
+  bot link target/watcher.
+- Init wallet Radar aman: `private_to_address`/`rpc_factory`/
+  MintBot gagal jadi status `error` teredaksi dan ringkasan
+  startup aman, tidak menjatuhkan Radar atau membocorkan key/token.
+- Dokumentasi/contoh config Radar satu wallet; tes Radar satu
+  wallet, penolakan `key_files`, init error aman, dan tes
+  multi-wallet bot/watcher tetap.
+
 ## 1.7.1 — 2027-01-01
 
 - Perbaikan audit GPT multi-wallet: init satu wallet yang gagal

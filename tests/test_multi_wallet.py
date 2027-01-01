@@ -9,6 +9,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
@@ -16,7 +17,9 @@ from fcfs_mint.cli import _load_keys
 from fcfs_mint.config import ConfigError
 from fcfs_mint.keys import MAX_WALLETS
 from fcfs_mint.multi import run_multi
-from fcfs_mint.radar import NftRadar, RadarConfig, RadarError
+from fcfs_mint import radar as radar_module
+from fcfs_mint.radar import (NftRadar, RadarConfig, RadarError,
+                            load_radar_config)
 from fcfs_mint.secp256k1 import private_to_address
 from fcfs_mint.watcher import Watcher
 from test_all import MockRpc, NFT, generic_cfg, seadrop_cfg
@@ -75,15 +78,6 @@ class MultiWallet10(unittest.TestCase):
         with self.assertRaises(ValueError):
             Watcher(seadrop_cfg(), lambda: MockRpc(),
                     private_keys=keys11, log=lambda m: None)
-        with tempfile.TemporaryDirectory() as tmp:
-            cfg = radar_cfg(os.path.join(tmp, "state.json"))
-            with self.assertRaises(ValueError):
-                NftRadar(cfg, FakeApi(), private_keys=keys11,
-                         log=lambda m: None)
-            with self.assertRaises(RadarError):
-                RadarConfig(
-                    key_files=["k%d.key" % i for i in keys11]
-                ).validate()
 
     def test_duplicate_key_rejected(self):
         with self.assertRaises(ValueError):
@@ -150,7 +144,10 @@ class WatcherMultiWallet(unittest.TestCase):
             len({r["wallet"] for r in results}), MAX_WALLETS)
 
 
-class RadarMultiWallet(unittest.TestCase):
+class RadarSingleWallet(unittest.TestCase):
+    """Radar cukup 1 wallet; multi-wallet maks 10 hanya bot
+    link target/watcher."""
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.state_file = os.path.join(self.tmp.name, "state.json")
@@ -162,10 +159,10 @@ class RadarMultiWallet(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def make(self, keys, cfg=None):
+    def make(self, cfg=None):
         return NftRadar(
             cfg or radar_cfg(self.state_file), self.api,
-            rpc_factory=lambda chain: self.rpc, private_keys=keys,
+            rpc_factory=lambda chain: self.rpc, private_key=1,
             log=self.logs.append, now=lambda: self.now[0],
             sleep=lambda s: self.now.__setitem__(0, self.now[0] + s),
             broadcast=True, verbose=True)
@@ -178,50 +175,40 @@ class RadarMultiWallet(unittest.TestCase):
         finally:
             radar.state.release_lock()
 
-    def test_radar_ten_wallets_parallel_state_per_wallet(self):
-        keys = list(range(1, MAX_WALLETS + 1))
-        out = self.run_radar(self.make(keys))
-        results = out["results"]
-        self.assertEqual([r["status"] for r in results],
-                         ["success"] * MAX_WALLETS)
-        self.assertEqual([r["wallet_index"] for r in results],
-                         list(range(1, MAX_WALLETS + 1)))
-        self.assertEqual(len(self.rpc.sent), MAX_WALLETS)
-        self.assertEqual(len(set(self.rpc.sent)), MAX_WALLETS)
-        with open(self.state_file) as fh:
-            state = json.load(fh)
-        records = [r for r in state["drops"].values()
-                   if r.get("status") == "minted"]
-        self.assertEqual(len(records), MAX_WALLETS)
-        self.assertEqual(
-            {r["wallet"] for r in records},
-            {private_to_address(k) for k in keys})
-        daily = list(state["daily"].values())[0]
-        self.assertEqual(daily["mints"], MAX_WALLETS)
-        self.assertEqual(len(daily["wallets"]), MAX_WALLETS)
-        for bucket in daily["wallets"].values():
-            self.assertEqual(bucket["mints"], 1)
-        # Restart: tidak ada wallet yang mint ulang drop sama.
+    def test_radar_one_wallet_success_and_restart_no_double(self):
+        out = self.run_radar(self.make())
+        self.assertEqual([r["status"] for r in out["results"]],
+                         ["success"])
+        self.assertNotIn("wallet_index", out["results"][0])
+        self.assertNotIn("wallet_count", out["results"][0])
+        self.assertEqual(len(self.rpc.sent), 1)
         self.api.supply = 130
         self.api.owners = 65
         self.now[0] += 3600
-        out2 = self.run_radar(self.make(keys))
+        out2 = self.run_radar(self.make())
         self.assertEqual([r["status"] for r in out2["results"]],
-                         ["skipped-minted"] * MAX_WALLETS)
-        self.assertEqual(len(self.rpc.sent), MAX_WALLETS)
+                         ["skipped-minted"])
+        self.assertEqual(len(self.rpc.sent), 1)
 
-    def test_radar_key_files_and_key_file_ambiguous(self):
-        with self.assertRaises(RadarError):
-            RadarConfig(key_file="~/a.key",
-                        key_files=["~/b.key"]).validate()
+    def test_radar_legacy_key_files_config_rejected(self):
+        path = os.path.join(self.tmp.name, "radar.json")
+        with open(path, "w") as fh:
+            json.dump({"key_files": ["~/a.key", "~/b.key"]}, fh)
+        with self.assertRaisesRegex(RadarError, "cukup 1 wallet"):
+            load_radar_config(path)
+        self.assertFalse(hasattr(RadarConfig(), "key_files"))
+        with self.assertRaises(TypeError):
+            NftRadar(radar_cfg(self.state_file), FakeApi(),
+                     private_keys=[1, 2], log=lambda m: None)
 
-    def test_docs_and_examples_cover_multi_wallet(self):
+    def test_docs_and_examples_radar_one_wallet_bot_multi(self):
         root = os.path.join(os.path.dirname(__file__), "..")
         for name, needles in (
                 ("README.md", ("maks 10 wallet", "--all-wallets",
-                               "--wallet-count", "key_files")),
+                               "--wallet-count", "Radar cukup\n1 wallet")),
                 ("README.en.md", ("max 10 wallets", "--all-wallets",
-                                  "--wallet-count", "key_files"))):
+                                  "--wallet-count",
+                                  "Radar uses exactly 1 wallet"))):
             with open(os.path.join(root, name)) as fh:
                 text = fh.read()
             for needle in needles:
@@ -229,10 +216,9 @@ class RadarMultiWallet(unittest.TestCase):
         with open(os.path.join(
                 root, "config.radar.example.json")) as fh:
             radar_example = json.load(fh)
-        self.assertIn("key_files", radar_example)
-        self.assertLessEqual(len(radar_example["key_files"]),
-                             MAX_WALLETS)
-        self.assertEqual(radar_example["key_file"], "")
+        self.assertNotIn("key_files", radar_example)
+        self.assertEqual(radar_example["key_file"],
+                         "~/burner-radar.key")
 
 
 class WalletInitFailure(unittest.TestCase):
@@ -322,43 +308,77 @@ class WalletInitFailure(unittest.TestCase):
         self.assertEqual(statuses.count("error"), 1)
         self.assertNotIn("%064x" % 1, json.dumps(results))
 
-    def test_radar_rpc_factory_fails_one_wallet_others_succeed(self):
+    def test_radar_rpc_factory_init_error_safe(self):
         with tempfile.TemporaryDirectory() as tmp:
             api = FakeApi()
-            rpc = RadarRpc((0, NOW - 3600, NOW + 86400, 5, 1000, 1))
-            calls = []
-            lock = threading.Lock()
+            logs, posted = [], []
 
             def factory(chain):
-                with lock:
-                    calls.append(1)
-                    first = len(calls) == 1
-                if first:
-                    raise RuntimeError(
-                        "rpc init gagal private_key=%064x" % 1)
-                return rpc
+                raise RuntimeError(
+                    "rpc init gagal private_key=%064x" % 1)
 
+            cfg = radar_cfg(os.path.join(tmp, "state.json"))
+            cfg.webhook_url = "https://hooks.example/abc"
             radar = NftRadar(
-                radar_cfg(os.path.join(tmp, "state.json")), api,
-                rpc_factory=factory, private_keys=[1, 2, 3],
-                log=lambda m: None, now=lambda: float(NOW),
-                sleep=lambda s: None, broadcast=True, verbose=True)
+                cfg, api, rpc_factory=factory, private_key=1,
+                log=logs.append, now=lambda: float(NOW),
+                sleep=lambda s: None,
+                poster=lambda u, b: posted.append(b.decode()) or 200,
+                broadcast=True, verbose=True)
             radar.state.acquire_lock()
             try:
                 radar.state.load()
                 out = radar.poll_once()
             finally:
                 radar.state.release_lock()
-            results = out["results"]
-            self.assertEqual(len(results), 3)
-            statuses = [r["status"] for r in results]
-            self.assertEqual(statuses.count("success"), 2)
-            self.assertEqual(statuses.count("error"), 1)
-            self.assertEqual([r["wallet_index"] for r in results],
-                             [1, 2, 3])
-            self.assertNotIn("%064x" % 1, json.dumps(results))
-            self.assertEqual(len(rpc.sent), 2)
+            self.assertEqual([r["status"] for r in out["results"]],
+                             ["error"])
+            blob = (json.dumps(out["results"]) + "\n".join(logs)
+                    + "".join(posted))
+            self.assertIn("[REDACTED]", blob)
+            self.assertNotIn("%064x" % 1, blob)
 
+    def test_radar_private_to_address_init_error_safe(self):
+        """Init alamat wallet tunggal Radar gagal: konstruktor
+        tidak jatuh, hasil status error, ringkasan teredaksi."""
+        def failing_private_to_address(key):
+            raise RuntimeError(
+                "init alamat gagal private_key=%064x "
+                "https://rpc.example/path?token=rahasia123" % key)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            api = FakeApi()
+            rpc = RadarRpc((0, NOW - 3600, NOW + 86400, 5, 1000, 1))
+            logs, posted = [], []
+            cfg = radar_cfg(os.path.join(tmp, "state.json"))
+            cfg.webhook_url = "https://hooks.example/abc"
+            with patch.object(radar_module, "private_to_address",
+                              failing_private_to_address):
+                radar = NftRadar(
+                    cfg, api, rpc_factory=lambda chain: rpc,
+                    private_key=1, log=logs.append,
+                    now=lambda: float(NOW), sleep=lambda s: None,
+                    poster=lambda u, b: posted.append(b.decode())
+                    or 200,
+                    broadcast=True, verbose=True)
+                summary = radar.wallet_summary()
+                radar.state.acquire_lock()
+                try:
+                    radar.state.load()
+                    out = radar.poll_once()
+                finally:
+                    radar.state.release_lock()
+            self.assertEqual(radar.sender, "")
+            self.assertIn("wallet error init:", summary)
+            self.assertIn("[REDACTED]", summary)
+            self.assertEqual([r["status"] for r in out["results"]],
+                             ["error"])
+            self.assertEqual(out["results"][0]["wallet"], "")
+            self.assertEqual(len(rpc.sent), 0)
+            blob = (summary + json.dumps(out["results"])
+                    + "\n".join(logs) + "".join(posted))
+            self.assertNotIn("%064x" % 1, blob)
+            self.assertNotIn("rahasia123", blob)
 
 if __name__ == "__main__":
     unittest.main()

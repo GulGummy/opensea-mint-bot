@@ -18,11 +18,7 @@
   "gas_limit": 300000,
   "horizon_seconds": 604800,
   "initial_max_fee_usd": "0.10",
-  "key_file": "",
-  "key_files": [
-    "~/burner-radar-1.key",
-    "~/burner-radar-2.key"
-  ],
+  "key_file": "~/burner-radar.key",
   "limit_per_type": 50,
   "log_file": "",
   "max_attempts_per_drop": 2,
