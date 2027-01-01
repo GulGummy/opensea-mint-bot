@@ -540,6 +540,33 @@ gitleaks) — but a workflow file can only be pushed with a
 tokens without that scope. Locally tested runtimes: Python 3.12,
 Node 24.
 
+### Install Gitleaks (independent secret scanner)
+
+The scanner fixture tests and `./scan-secrets-independent.sh` need
+Gitleaks. When it is not installed, the independent scan **exits 2
+= cannot check, not clean** — never treat that as a pass and never
+skip it silently. Install the same pinned version as CI (8.28.0)
+into a local user folder, without sudo:
+
+```bash
+./install-gitleaks.sh
+export PATH="$HOME/.local/bin:$PATH"   # if ~/.local/bin is not on PATH yet
+./install-gitleaks.sh --check          # exit 0 = installed, 2 = not yet
+./scan-secrets-independent.sh
+```
+
+The script downloads the tarball only from the official
+`github.com/gitleaks/gitleaks` release over HTTPS, verifies the
+pinned SHA-256 checksum (same as CI) **before** extracting or
+running anything, and installs into `~/.local/bin` (or
+`GITLEAKS_INSTALL_DIR`) without sudo and without editing your shell
+profile. A checksum mismatch stops the install; nothing is
+installed. Supported platforms: Linux x64/arm64, macOS arm64/x64.
+Elsewhere (or without `curl`), install Gitleaks >= 8.19 manually
+from the same official releases and verify its checksum, or use
+TruffleHog >= 3 instead. Until one of them is installed, the
+independent scan result stays exit 2, not clean.
+
 Security notes: signer approvals require exact calldata (`dataPrefix`
 approvals are refused); the signer key file must be a regular,
 owner-owned file with mode exactly `600` (symlinks/loose modes fail
@@ -555,7 +582,10 @@ to plain hostname connections, and the signer refuses to run with
 `http_proxy`/`https_proxy` set. `./scan-secrets-independent.sh`
 runs an independent scanner (Gitleaks history + working tree,
 redacted; TruffleHog alternative) on top of `scan-leak.sh` and
-fails closed (exit 2) when no scanner is installed. Multi-deployment collections are never picked silently:
+fails closed (exit 2, not clean) when no scanner is installed.
+No Gitleaks yet? Run `./install-gitleaks.sh` (see Tests): it
+installs the same pinned version as CI into `~/.local/bin` without
+sudo, verifying the official checksum before extracting. Multi-deployment collections are never picked silently:
 choose explicitly with `--chain`/`--contract`. The fake-IP range
 `198.18.0.0/15` + VM proxy env = automatic proxy CONNECT path
 (TLS original hostname); fake-IP without a proxy is refused with

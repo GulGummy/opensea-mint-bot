@@ -127,8 +127,10 @@ menambah/mengubah dependency tanpa meninjau perubahan lockfile-nya.
 - `./scan-secrets-independent.sh` adalah scanner independen
   (Gitleaks riwayat + working tree, redacted; TruffleHog
   alternatif) di atas `scan-leak.sh`. Fail closed: scanner belum
-  terpasang = exit 2, bukan bersih. Install Gitleaks >= 8.19 dari
-  rilis resmi GitHub-nya (verifikasi checksum) atau TruffleHog.
+  terpasang = exit 2, bukan bersih. Belum punya Gitleaks? Jalankan
+  `./install-gitleaks.sh` (lihat bagian Tests): memasang versi
+  terpin yang sama dengan CI ke `~/.local/bin` tanpa sudo, checksum
+  resmi diverifikasi sebelum diekstrak.
 - `./scan-leak.sh` fail closed: exit 0 hanya bila working tree
   (tracked + untracked), file rahasia yang di-ignore (.env dan
   kawan-kawan), DAN riwayat git benar-benar ter-scan bersih; bukan
@@ -746,6 +748,33 @@ pinned-RPC). CI GitHub Actions ada di `.github/workflows/ci.yml`
 terpin) — tapi file workflow hanya bisa di-push dengan token
 ber-scope `workflow` atau lewat UI web pemilik; token tanpa scope
 itu ditolak GitHub. Runtime teruji lokal: Python 3.12, Node 24.
+
+### Pasang Gitleaks (scanner secret independen)
+
+Tes fixture scanner dan `./scan-secrets-independent.sh` butuh
+Gitleaks. Bila belum terpasang, scan independen **exit 2 = tidak
+bisa diperiksa, bukan bersih** — jangan dianggap lolos dan jangan
+dilewati diam-diam. Pasang versi terpin yang sama dengan CI
+(8.28.0) ke folder user lokal, tanpa sudo:
+
+```bash
+./install-gitleaks.sh
+export PATH="$HOME/.local/bin:$PATH"   # bila ~/.local/bin belum di PATH
+./install-gitleaks.sh --check          # exit 0 = terpasang, 2 = belum
+./scan-secrets-independent.sh
+```
+
+Script mengunduh tarball hanya dari rilis resmi
+`github.com/gitleaks/gitleaks` lewat HTTPS, memverifikasi checksum
+SHA-256 terpin (sama dengan CI) **sebelum** mengekstrak atau
+menjalankan apa pun, memasang ke `~/.local/bin` (atau
+`GITLEAKS_INSTALL_DIR`), tanpa sudo dan tanpa mengubah shell
+profile. Checksum tidak cocok = berhenti, tidak ada yang dipasang.
+Platform yang didukung script: Linux x64/arm64, macOS arm64/x64.
+Di luar itu (atau tanpa `curl`), install manual Gitleaks >= 8.19
+dari rilis resmi yang sama dan verifikasi checksum-nya, atau pakai
+TruffleHog >= 3 sebagai alternatif. Sampai salah satu terpasang,
+hasil scan independen tetap exit 2, bukan bersih.
 
 ## Batasan
 

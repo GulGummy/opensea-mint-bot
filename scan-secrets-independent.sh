@@ -8,9 +8,13 @@
 # bersih), temuan = exit 1. Output di-redact: isi secret tidak
 # dicetak ke log.
 #
-# Install (pilih satu, verifikasi checksum rilis resminya):
-#   Gitleaks >= 8.19: https://github.com/gitleaks/gitleaks/releases
-#   TruffleHog >= 3:  https://github.com/trufflesecurity/trufflehog/releases
+# Install: ./install-gitleaks.sh memasang Gitleaks terpin
+# (versi sama dengan CI, checksum resmi diverifikasi) ke
+# ~/.local/bin tanpa sudo. Alternatif manual (verifikasi checksum
+# rilis resminya): Gitleaks >= 8.19 dari
+# https://github.com/gitleaks/gitleaks/releases atau
+# TruffleHog >= 3 dari
+# https://github.com/trufflesecurity/trufflehog/releases
 set -u
 cd "$(dirname "$0")" || exit 2
 
@@ -46,7 +50,10 @@ if command -v trufflehog >/dev/null 2>&1; then
 fi
 
 echo "TIDAK BISA DIPERIKSA: gitleaks/trufflehog tidak terpasang;" >&2
-echo "scan independen GAGAL, bukan bersih. Install salah satu:" >&2
-echo "  https://github.com/gitleaks/gitleaks/releases (>=8.19)" >&2
-echo "  https://github.com/trufflesecurity/trufflehog/releases" >&2
+echo "scan independen GAGAL (exit 2), bukan bersih. Pasang Gitleaks" >&2
+echo "terpin tanpa sudo, lalu jalankan ulang script ini:" >&2
+echo "  ./install-gitleaks.sh" >&2
+echo "  export PATH=\"\$HOME/.local/bin:\$PATH\"  # bila belum di PATH" >&2
+echo "Alternatif manual: https://github.com/gitleaks/gitleaks/releases" >&2
+echo "(>=8.19, verifikasi checksum) atau TruffleHog." >&2
 exit 2

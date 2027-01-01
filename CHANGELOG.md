@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.7.3 — 2027-01-01
+
+- Panduan install Gitleaks untuk mesin yang belum punya scanner
+  independen: `./install-gitleaks.sh` memasang Gitleaks terpin
+  8.28.0 (versi sama dengan CI) dari rilis resmi GitHub ke
+  `~/.local/bin` tanpa sudo, checksum SHA-256 resmi diverifikasi
+  sebelum ekstrak (Linux x64/arm64, macOS arm64/x64);
+  `--check` exit 0 terpasang / exit 2 belum. README ID/EN bagian
+  Tests memuat langkahnya; fallback
+  `./scan-secrets-independent.sh` tanpa scanner tetap exit 2
+  (bukan bersih) dan sekarang menunjuk script install itu.
+  Tes regresi script/panduan/fallback.
+
 ## 1.7.2 — 2027-01-01
 
 - Radar disederhanakan kembali cukup 1 wallet: config Radar hanya
