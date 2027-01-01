@@ -335,7 +335,11 @@ python3 -m fcfs_mint --config config.json --wallet-count 3 --dry-run
 FCFS utama (CLI, quick, schedule, hide mint, watcher, multi-wallet,
 dan mint Radar) mengklaim eksekusi di state persisten lokal
 `state_file` (bawaan `~/.fcfs-mint-bot/fcfs-state.json`, izin `600`,
-parent `700`) **sebelum broadcast**. Hash + nonce tx disimpan
+parent khusus `700`) **sebelum broadcast**. Folder parent lama
+tidak pernah di-chmod otomatis: bila folder yang sudah ada bukan
+milik user saat ini dengan izin persis `700`, bot berhenti dan
+state_file harus dipindah ke folder khusus `700`; folder khusus
+hanya dibuat `700` bila belum ada. Hash + nonce tx disimpan
 sebelum `eth_sendRawTransaction`; replacement speed-up tercatat
 sebagai hash baru dengan **nonce sama persis**, bukan mint baru.
 Lock file per eksekusi mengikat proses lain di mesin yang sama,

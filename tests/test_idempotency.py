@@ -7,15 +7,18 @@ import json
 import os
 import subprocess
 import sys
+import stat
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.dirname(__file__))
 
 from fcfs_mint.bot import MintBot, MintError
 from fcfs_mint.config import ConfigError, build_generic_calldata
-from fcfs_mint.idempotency import IdempotencyStore, execution_key
+from fcfs_mint.idempotency import (IdempotencyError,
+                                   IdempotencyStore, execution_key)
 from fcfs_mint.multi import run_multi
 from fcfs_mint.rpc import RpcError
 from fcfs_mint.secp256k1 import private_to_address
@@ -364,6 +367,83 @@ class IdempotencyFlow(unittest.TestCase):
         self.assertEqual(
             sorted(outputs),
             ["error idempotency claimed", "error unknown unknown"])
+
+
+class ParentFolderSafety(unittest.TestCase):
+    """Folder parent lama tidak boleh di-chmod diam-diam."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def mode(self, path):
+        return stat.S_IMODE(os.stat(path).st_mode)
+
+    def test_existing_loose_parent_rejected_unchanged(self):
+        for loose in (0o755, 0o750, 0o777):
+            parent = os.path.join(self.tmp.name, "lama-%o" % loose)
+            os.mkdir(parent)
+            os.chmod(parent, loose)
+            state = os.path.join(parent, "state.json")
+            with self.assertRaises(IdempotencyError):
+                IdempotencyStore(state).get("kunci")
+            # Izin folder lama persis seperti semula, tidak ada
+            # state/lock yang dibuat di dalamnya.
+            self.assertEqual(self.mode(parent), loose)
+            self.assertEqual(os.listdir(parent), [])
+
+    def test_existing_private_parent_used_unchanged(self):
+        parent = os.path.join(self.tmp.name, "khusus")
+        os.mkdir(parent)
+        os.chmod(parent, 0o700)
+        state = os.path.join(parent, "state.json")
+        self.assertIsNone(IdempotencyStore(state).get("kunci"))
+        self.assertEqual(self.mode(parent), 0o700)
+
+    def test_missing_dedicated_parent_created_700_ancestor_kept(self):
+        ancestor = os.path.join(self.tmp.name, "umum")
+        os.mkdir(ancestor)
+        os.chmod(ancestor, 0o755)
+        parent = os.path.join(ancestor, "khusus", "state-dir")
+        state = os.path.join(parent, "state.json")
+        old_umask = os.umask(0o027)
+        try:
+            self.assertIsNone(IdempotencyStore(state).get("kunci"))
+        finally:
+            os.umask(old_umask)
+        self.assertEqual(self.mode(ancestor), 0o755)
+        self.assertEqual(
+            self.mode(os.path.join(ancestor, "khusus")), 0o700)
+        self.assertEqual(self.mode(parent), 0o700)
+
+    def test_symlink_parent_rejected_target_unchanged(self):
+        target = os.path.join(self.tmp.name, "target")
+        os.mkdir(target)
+        os.chmod(target, 0o700)
+        parent = os.path.join(self.tmp.name, "tautan")
+        os.symlink(target, parent)
+        state = os.path.join(parent, "state.json")
+        with self.assertRaises(IdempotencyError):
+            IdempotencyStore(state).get("kunci")
+        self.assertEqual(self.mode(target), 0o700)
+        self.assertEqual(os.listdir(target), [])
+
+    def test_foreign_owner_parent_rejected_unchanged(self):
+        if not hasattr(os, "getuid"):
+            self.skipTest("butuh POSIX getuid")
+        parent = os.path.join(self.tmp.name, "milik-orang")
+        os.mkdir(parent)
+        os.chmod(parent, 0o700)
+        state = os.path.join(parent, "state.json")
+        with mock.patch.object(
+                os, "getuid",
+                return_value=os.stat(parent).st_uid + 1):
+            with self.assertRaises(IdempotencyError):
+                IdempotencyStore(state).get("kunci")
+        self.assertEqual(self.mode(parent), 0o700)
+        self.assertEqual(os.listdir(parent), [])
 
 
 if __name__ == "__main__":

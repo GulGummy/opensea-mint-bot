@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.7.7 — 2027-01-01
+
+- Folder parent state idempotency tidak lagi di-chmod diam-diam:
+  folder lama hanya diverifikasi (direktori asli bukan symlink,
+  milik user saat ini, izin persis 700) dan ditolak fail closed
+  tanpa mengubah izinnya bila tidak aman. Folder khusus hanya
+  dibuat persis 700 bila belum ada; folder induk lama di atasnya
+  tidak diubah. Tes regresi folder existing 755/750/777, symlink,
+  dan owner salah tidak berubah, folder baru 700.
+
 ## 1.7.6 — 2027-01-01
 
 - Idempotency FCFS utama: eksekusi mint diklaim di state persisten

@@ -219,8 +219,13 @@ command.
   paths (CLI, quick, schedule, hide mint, watcher, multi-wallet,
   and Radar minting) claim each execution in persistent local
   `state_file` state (default `~/.fcfs-mint-bot/fcfs-state.json`,
-  mode `600`) **before broadcast**, saving tx hash + nonce before
-  sending. Speed-up replacements are recorded as new hashes with
+  mode `600`, dedicated `700` parent) **before broadcast**, saving
+  tx hash + nonce before sending. An existing parent folder is
+  never chmodded automatically: if it is not owned by the current
+  user with mode exactly `700`, the bot stops and `state_file`
+  must be moved into a dedicated `700` folder; a dedicated folder
+  is only created `700` when it does not exist yet. Speed-up
+  replacements are recorded as new hashes with
   the **exact same nonce**, not a new mint. A per-execution file
   lock binds other processes on the same machine; the state lock
   is held only during read/write so parallel multi-wallet minting

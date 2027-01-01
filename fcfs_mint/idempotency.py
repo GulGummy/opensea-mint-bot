@@ -18,8 +18,11 @@ Lock ada dua lapis:
   bisa jalan bersamaan. Lock ini lepas otomatis bila proses mati.
 
 State wajib file lokal di mesin yang sama (flock tidak mengikat
-mesin lain), izin 600, parent 700, symlink ditolak, tulis atomik
-+ fsync. State rusak = fail closed, tidak menebak riwayat mint.
+mesin lain), izin 600, parent khusus 700, symlink ditolak, tulis
+atomik + fsync. Folder parent yang sudah ada tidak pernah
+di-chmod: bila owner/izinnya bukan 700 milik user saat ini,
+berhenti fail closed; folder khusus hanya dibuat 700 bila belum
+ada. State rusak = fail closed, tidak menebak riwayat mint.
 Tidak ada private key/raw tx di state; hanya hash, nonce, status,
 dan fingerprint intent.
 """
@@ -100,15 +103,187 @@ class IdempotencyStore:
         self._thread_lock = _thread_lock(self.path)
 
     # --- file aman ------------------------------------------------------
+    def _verify_existing_parent(self, parent):
+        """Folder parent lama: verifikasi saja, JANGAN di-chmod.
+
+        Parent state adalah folder khusus (mis. ~/.fcfs-mint-bot),
+        bukan folder umum seperti home. Bila folder yang sudah ada
+        bukan direktori asli milik user saat ini dengan izin persis
+        700, berhenti fail closed dan biarkan izinnya apa adanya --
+        operator yang memindahkan state_file ke folder khusus,
+        bukan bot yang mengubah izin folder lama diam-diam.
+        """
+        try:
+            st = os.lstat(parent)
+        except OSError as err:
+            raise IdempotencyError(
+                "folder parent state idempotency %s tidak bisa "
+                "diverifikasi (%s); ditolak" % (parent, err)) from err
+        if stat.S_ISLNK(st.st_mode):
+            raise IdempotencyError(
+                "folder parent state idempotency %s adalah symlink; "
+                "ditolak, pakai folder khusus asli izin 700"
+                % parent)
+        if not stat.S_ISDIR(st.st_mode):
+            raise IdempotencyError(
+                "folder parent state idempotency %s bukan direktori; "
+                "ditolak" % parent)
+        if hasattr(os, "getuid") and st.st_uid != os.getuid():
+            raise IdempotencyError(
+                "folder parent state idempotency %s bukan milik "
+                "user saat ini; ditolak tanpa mengubah izinnya"
+                % parent)
+        mode = stat.S_IMODE(st.st_mode)
+        if mode != 0o700:
+            raise IdempotencyError(
+                "folder parent state idempotency %s izinnya %o, "
+                "wajib persis 700; folder lama tidak di-chmod "
+                "otomatis, pindahkan state_file ke folder khusus "
+                "700" % (parent, mode))
+        # Buka lewat descriptor O_NOFOLLOW dan verifikasi ulang
+        # identitasnya, supaya folder yang tertukar di tengah cek
+        # (race symlink) tidak lolos.
+        flags = os.O_RDONLY
+        if hasattr(os, "O_DIRECTORY"):
+            flags |= os.O_DIRECTORY
+        if hasattr(os, "O_NOFOLLOW"):
+            flags |= os.O_NOFOLLOW
+        try:
+            fd = os.open(parent, flags)
+        except OSError as err:
+            raise IdempotencyError(
+                "folder parent state idempotency %s tidak bisa "
+                "dibuka aman (%s); ditolak" % (parent, err)) from err
+        try:
+            fst = os.fstat(fd)
+        finally:
+            os.close(fd)
+        if (fst.st_dev, fst.st_ino) != (st.st_dev, st.st_ino) \
+                or not stat.S_ISDIR(fst.st_mode) \
+                or (hasattr(os, "getuid")
+                    and fst.st_uid != os.getuid()) \
+                or stat.S_IMODE(fst.st_mode) != 0o700:
+            raise IdempotencyError(
+                "folder parent state idempotency %s berubah saat "
+                "diverifikasi; ditolak" % parent)
+        return parent
+
+    def _verify_existing_ancestor(self, ancestor):
+        """Ancestor lama di atas folder khusus: tidak di-chmod.
+
+        Hanya memastikan komponen yang sudah ada adalah direktori
+        milik user saat ini/root dan tidak bisa ditulis semua user
+        tanpa sticky bit, sebelum folder khusus dibuat di bawahnya.
+        """
+        try:
+            st = os.stat(ancestor)
+        except OSError as err:
+            raise IdempotencyError(
+                "folder induk state idempotency %s tidak bisa "
+                "diverifikasi (%s); ditolak"
+                % (ancestor, err)) from err
+        if not stat.S_ISDIR(st.st_mode):
+            raise IdempotencyError(
+                "folder induk state idempotency %s bukan direktori; "
+                "ditolak" % ancestor)
+        if hasattr(os, "getuid") \
+                and st.st_uid not in (os.getuid(), 0):
+            raise IdempotencyError(
+                "folder induk state idempotency %s milik user "
+                "lain; ditolak tanpa mengubah izinnya" % ancestor)
+        mode = stat.S_IMODE(st.st_mode)
+        if mode & 0o002 and not mode & 0o1000:
+            raise IdempotencyError(
+                "folder induk state idempotency %s bisa ditulis "
+                "semua user; ditolak, pakai folder khusus 700 di "
+                "bawah folder yang aman" % ancestor)
+        return ancestor
+
+    def _create_dedicated_parent(self, parent):
+        """Buat folder khusus yang belum ada, izin persis 700.
+
+        Komponen lama di atasnya hanya diverifikasi, tidak pernah
+        di-chmod. Hanya folder yang baru dibuat proses ini yang
+        boleh di-fchmod ke 700 (melawan umask/setgid warisan).
+        """
+        missing = []
+        cursor = parent
+        while True:
+            try:
+                os.lstat(cursor)
+                break
+            except FileNotFoundError:
+                missing.append(cursor)
+                upper = os.path.dirname(cursor)
+                if upper == cursor:
+                    break
+                cursor = upper
+            except OSError as err:
+                raise IdempotencyError(
+                    "folder parent state idempotency %s tidak bisa "
+                    "diperiksa (%s); ditolak"
+                    % (parent, err)) from err
+        self._verify_existing_ancestor(cursor)
+        for path in reversed(missing):
+            try:
+                os.mkdir(path, 0o700)
+            except FileExistsError:
+                # Proses lain membuat duluan: itu folder existing,
+                # verifikasi saja tanpa chmod.
+                self._verify_existing_parent(path)
+                continue
+            except OSError as err:
+                raise IdempotencyError(
+                    "folder khusus state idempotency %s tidak bisa "
+                    "dibuat (%s); ditolak" % (path, err)) from err
+            flags = os.O_RDONLY
+            if hasattr(os, "O_DIRECTORY"):
+                flags |= os.O_DIRECTORY
+            if hasattr(os, "O_NOFOLLOW"):
+                flags |= os.O_NOFOLLOW
+            try:
+                fd = os.open(path, flags)
+            except OSError as err:
+                raise IdempotencyError(
+                    "folder khusus state idempotency %s tidak bisa "
+                    "dibuka aman (%s); ditolak"
+                    % (path, err)) from err
+            try:
+                fst = os.fstat(fd)
+                if not stat.S_ISDIR(fst.st_mode) \
+                        or (hasattr(os, "getuid")
+                            and fst.st_uid != os.getuid()):
+                    raise IdempotencyError(
+                        "folder khusus state idempotency %s bukan "
+                        "direktori milik user saat ini; ditolak"
+                        % path)
+                # Folder ini baru dibuat proses ini: rapikan ke
+                # persis 700 lewat descriptor, bukan chmod path.
+                os.fchmod(fd, 0o700)
+                fst = os.fstat(fd)
+                if stat.S_IMODE(fst.st_mode) != 0o700:
+                    raise IdempotencyError(
+                        "folder khusus state idempotency %s izinnya "
+                        "%o sesudah dibuat, wajib persis 700; "
+                        "ditolak"
+                        % (path, stat.S_IMODE(fst.st_mode)))
+            finally:
+                os.close(fd)
+        return self._verify_existing_parent(parent)
+
     def _ensure_parent(self):
         parent = os.path.dirname(self.path)
-        if parent:
-            os.makedirs(parent, mode=0o700, exist_ok=True)
-            try:
-                os.chmod(parent, 0o700)
-            except OSError:
-                pass
-        return parent
+        if not parent:
+            return parent
+        try:
+            os.lstat(parent)
+        except FileNotFoundError:
+            return self._create_dedicated_parent(parent)
+        except OSError as err:
+            raise IdempotencyError(
+                "folder parent state idempotency %s tidak bisa "
+                "diperiksa (%s); ditolak" % (parent, err)) from err
+        return self._verify_existing_parent(parent)
 
     def _open_lock_file(self, lock_path):
         self._ensure_parent()
