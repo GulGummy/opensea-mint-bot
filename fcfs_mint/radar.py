@@ -1052,6 +1052,10 @@ class NftRadar:
             webhook_url=cfg.webhook_url,
             webhook_url_env=cfg.webhook_url_env,
             allow_local_webhook=cfg.allow_local_webhook,
+            # State idempotency FCFS di samping state Radar: tx
+            # unknown tidak bisa mint kedua walau state Radar
+            # di-reset operator.
+            state_file=self.state.path + ".fcfs.json",
         ).validate()
         return mint_cfg, cap_native_wei
 
@@ -1249,7 +1253,38 @@ class NftRadar:
                 dry_run=False,
                 skip_simulation_before_open=plan["start_time"] > now)
         except Exception as err:
-            unknown = getattr(err, "kind", "") == "unknown" or \
+            if getattr(err, "idempotency_status", "") == "success":
+                # Mint sudah sukses sebelumnya (recovery idempotency
+                # membuktikan receipt): finalisasi sebagai minted,
+                # bukan gagal/retry.
+                result = {"status": "success", "wallet": sender,
+                          "tx_hash": getattr(err, "tx_hash", "")}
+                with self._state_lock:
+                    _day, daily = self._daily(self.now(), sender)
+                    daily["mints"] = int(daily.get("mints") or 0) + 1
+                    daily["spent_usd"] = str(
+                        _decimal(daily.get("spent_usd") or "0",
+                                 "daily.spent") + worst_usd)
+                    self._daily_aggregate_add(
+                        self.now(), 1, worst_usd)
+                    record = ctx["record"]
+                    self._close_reservation(record)
+                    record.update(status="minted",
+                                  updated_at=self.now(),
+                                  tx_hash=result["tx_hash"],
+                                  spent_usd=str(worst_usd))
+                    self.state.save()
+                result = {**result, "slug": plan["slug"],
+                          "label": plan["slug"],
+                          "chain": plan["chain"],
+                          "contract": plan["contract"],
+                          "wallet": sender,
+                          "estimated_total_usd": str(worst_usd)}
+                with self._log_lock:
+                    self._report_result(result)
+                return result
+            unknown = getattr(err, "kind", "") in (
+                    "unknown", "idempotency") or \
                 "cek manual" in str(err) or \
                 "receipt tidak muncul" in str(err) or \
                 "broadcast gagal" in str(err)

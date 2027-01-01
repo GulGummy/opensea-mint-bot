@@ -64,7 +64,8 @@ def resolve_chain(name_or_id, rpc_url=""):
 def build_config(parsed, chain_name, contract, rpc_url, quantity,
                  max_value_wei, max_fee_per_gas_wei,
                  max_total_fee_wei=None, fee_flex_percent=100.0,
-                 max_total_cost_wei=0, fetcher=None):
+                 max_total_cost_wei=0, fetcher=None,
+                 state_file="", execution_id=""):
     """Config SeaDrop dari link target: chain mengikuti link/API.
 
     - Link item/assets: chain+kontrak dari link.
@@ -99,7 +100,9 @@ def build_config(parsed, chain_name, contract, rpc_url, quantity,
         max_fee_per_gas_wei=max_fee_per_gas_wei,
         fee_flex_percent=fee_flex_percent,
         max_total_fee_wei=max_total_fee_wei,
-        max_total_cost_wei=max_total_cost_wei or 0)
+        max_total_cost_wei=max_total_cost_wei or 0,
+        state_file=state_file or "~/.fcfs-mint-bot/fcfs-state.json",
+        execution_id=execution_id or "")
     if slug or want_chain:
         resolve_config_target(cfg, fetcher=fetcher, chain=want_chain,
                               contract=want_contract, rpc_url=rpc_url)
@@ -198,6 +201,10 @@ def main(argv=None, rpc_factory=None, fetcher=None) -> int:
                    help="kirim transaksi sungguhan (butuh --yes juga)")
     p.add_argument("--yes", action="store_true",
                    help="konfirmasi eksplisit broadcast")
+    p.add_argument("--state-file", default="",
+                   help="state idempotency lokal (izin 600)")
+    p.add_argument("--execution-id", default="",
+                   help="ID eksekusi; retry sama, mint kedua ID baru")
     p.add_argument("--config-out", default="",
                    help="tulis config JSON hasil resolve ke file ini")
     args = p.parse_args(argv)
@@ -215,7 +222,9 @@ def main(argv=None, rpc_factory=None, fetcher=None) -> int:
                            max_total_fee_wei=args.max_total_fee_wei,
                            fee_flex_percent=args.fee_flex_percent,
                            max_total_cost_wei=args.max_total_cost_wei,
-                           fetcher=fetcher)
+                           fetcher=fetcher,
+                           state_file=args.state_file,
+                           execution_id=args.execution_id)
     except (SeaDropError, SafetyError, ValueError) as err:
         print("berhenti: %s" % err, file=sys.stderr)
         return 2

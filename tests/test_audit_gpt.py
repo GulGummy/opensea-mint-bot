@@ -186,7 +186,10 @@ class NonceScheduled(unittest.TestCase):
                      args=[1], value_wei=0, max_value_wei=10 ** 16,
                      open_time="1970-01-01T00:16:41+00:00",
                      poll_interval_seconds=0.01,
-                     receipt_timeout_seconds=5)
+                     receipt_timeout_seconds=5,
+                     state_file=os.path.join(
+                         tempfile.mkdtemp(prefix="fcfs-state-"),
+                         "state.json"))
         bot = MintBot(cfg, Rpc(), TEST_KEY, log=lambda *a: None,
                       now=lambda: clock[0],
                       sleep=lambda s: clock.__setitem__(0, clock[0] + s))

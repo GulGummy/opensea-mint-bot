@@ -459,6 +459,10 @@ def main(argv=None, fetcher=None, rpc_factory=None, now=time.time) -> int:
     pm.add_argument("--rpc-url", default="")
     pm.add_argument("--broadcast", action="store_true")
     pm.add_argument("--yes", action="store_true")
+    pm.add_argument("--state-file", default="",
+                    help="state idempotency lokal (izin 600)")
+    pm.add_argument("--execution-id", default="",
+                    help="ID eksekusi; retry sama, mint kedua ID baru")
     pm.add_argument("--log-file", default="")
     _add_common(pm)
 
@@ -551,6 +555,10 @@ def main(argv=None, fetcher=None, rpc_factory=None, now=time.time) -> int:
             sched_argv += ["--key-file", args.key_file]
         if args.rpc_url:
             sched_argv += ["--rpc-url", args.rpc_url]
+        if args.state_file:
+            sched_argv += ["--state-file", args.state_file]
+        if args.execution_id:
+            sched_argv += ["--execution-id", args.execution_id]
         if args.log_file:
             sched_argv += ["--log-file", args.log_file]
         if args.broadcast:

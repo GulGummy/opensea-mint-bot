@@ -24,5 +24,7 @@
   "receipt_timeout_seconds": 300,
   "opensea_api_key_env": "OPENSEA_API_KEY",
   "webhook_url_env": "FCFS_WEBHOOK_URL",
-  "allow_local_webhook": false
+  "allow_local_webhook": false,
+  "state_file": "~/.fcfs-mint-bot/fcfs-state.json",
+  "execution_id": ""
 }

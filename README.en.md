@@ -215,6 +215,32 @@ command.
   OpenSea signup, they just need gas on the target chain. Every
   wallet stays a small-balance burner; key files stay local
   outside the repo and never enter GitHub/config JSON/chat.
+- **Idempotency (unknown tx cannot mint twice):** the main FCFS
+  paths (CLI, quick, schedule, hide mint, watcher, multi-wallet,
+  and Radar minting) claim each execution in persistent local
+  `state_file` state (default `~/.fcfs-mint-bot/fcfs-state.json`,
+  mode `600`) **before broadcast**, saving tx hash + nonce before
+  sending. Speed-up replacements are recorded as new hashes with
+  the **exact same nonce**, not a new mint. A per-execution file
+  lock binds other processes on the same machine; the state lock
+  is held only during read/write so parallel multi-wallet minting
+  is not serialized. A rerun after timeout/unknown/restart is
+  rejected until the old tx is checked (receipts for every hash
+  including replacements, tx object, latest/pending nonce). The
+  claim is released only if the old tx provably reverted, provably
+  failed before broadcast, was claimed without a hash by a process
+  that died before broadcast, or its hash/nonce is provably unused
+  — then the new execution is forced to the same nonce, so it can
+  only be a replacement, never a second mint. Consumed nonce with
+  no claim-hash receipt, pending tx, non-final receipt, corrupt
+  state, or a symlinked state file all fail closed. The default
+  execution identity derives from chain + wallet + calldata/
+  quantity intent. A deliberate second mint of the same target
+  requires a new explicit `execution_id` (config or
+  `--execution-id`); retrying the same execution requires the
+  exact same ID, and reusing an ID for a different intent is
+  rejected. `--state-file` overrides the state path. Keep state
+  on local disk on the same machine; do not delete/share it.
 - **Watcher:** fill `watchlist` (`contract`, `collection_slug`, or
   `link` entries, each optionally with its own `chain`/`rpc_url`)
   and run `--watch`. Each entry follows its own target chain

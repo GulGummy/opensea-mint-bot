@@ -169,6 +169,10 @@ def main(argv=None, rpc_factory=None, fetcher=None, now=time.time,
     p.add_argument("--need-signer", action="store_true")
     p.add_argument("--broadcast", action="store_true")
     p.add_argument("--yes", action="store_true")
+    p.add_argument("--state-file", default="",
+                   help="state idempotency lokal (izin 600)")
+    p.add_argument("--execution-id", default="",
+                   help="ID eksekusi; retry sama, mint kedua ID baru")
     p.add_argument("--log-file", default="",
                    help="append hasil JSONL (termasuk tx hash) ke file")
     args = p.parse_args(argv)
@@ -183,7 +187,9 @@ def main(argv=None, rpc_factory=None, fetcher=None, now=time.time,
                            max_total_fee_wei=args.max_total_fee_wei,
                            fee_flex_percent=args.fee_flex_percent,
                            max_total_cost_wei=args.max_total_cost_wei,
-                           fetcher=fetcher)
+                           fetcher=fetcher,
+                           state_file=args.state_file,
+                           execution_id=args.execution_id)
         open_ts = parse_open_time(args.open, now=now())
     except (SeaDropError, SafetyError, ValueError) as err:
         print("berhenti: %s" % err, file=sys.stderr)

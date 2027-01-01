@@ -18,6 +18,7 @@ belum berhasil; wallet sukses dan wallet unknown (outcome tx belum
 pasti) tidak di-mint ulang saat retry.
 """
 import copy
+import hashlib
 import inspect
 import threading
 import time
@@ -154,6 +155,15 @@ class Watcher:
         entry_cfg.collection_slug = entry.get("collection_slug", "")
         entry_cfg.target_link = entry.get("link", "")
         entry_cfg.watchlist = []
+        if getattr(entry_cfg, "execution_id", ""):
+            # execution_id config dasar diturunkan per entri supaya
+            # dua drop beda tidak tabrakan fingerprint, retry entri
+            # yang sama tetap ID yang sama persis.
+            entry_key = entry.get("link") or entry.get("contract") \
+                or entry.get("collection_slug") or ""
+            entry_cfg.execution_id = "%s:%s" % (
+                entry_cfg.execution_id,
+                hashlib.sha256(entry_key.encode()).hexdigest()[:16])
         parsed = parse_opensea_link(entry_cfg.target_link) \
             if entry_cfg.target_link else {}
         want_chain = entry.get("chain") or parsed.get("chain") or ""
@@ -300,7 +310,18 @@ class Watcher:
                 wallet = bot.sender
                 result = bot.run(dry_run=self.dry_run)
             except Exception as err:
-                unknown = getattr(err, "kind", "") == "unknown" or \
+                if getattr(err, "idempotency_status", "") == "success":
+                    result = {"status": "success", "wallet": wallet,
+                              "label": plan["label"],
+                              "tx_hash": getattr(err, "tx_hash", "")}
+                    notify_result(self.cfg, result, log=safe_log,
+                                  poster=self.poster)
+                    result = dict(result)
+                    result["wallet_index"] = index + 1
+                    result["wallet_count"] = len(self.private_keys)
+                    return result
+                unknown = getattr(err, "kind", "") in (
+                        "unknown", "idempotency") or \
                     "cek manual" in str(err) or \
                     "receipt tidak muncul" in str(err) or \
                     "broadcast gagal" in str(err)

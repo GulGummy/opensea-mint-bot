@@ -50,8 +50,15 @@ def run_multi(cfg, rpc_factory, private_keys, dry_run=False,
                 dry_run=dry_run,
                 skip_simulation_before_open=skip_simulation_before_open)
         except Exception as err:  # per wallet: catat, jangan jatuhkan lain
-            result = {"status": "error", "wallet": wallet,
-                      "error": safe_error(err, secrets=(key,))}
+            if getattr(err, "idempotency_status", "") == "success":
+                result = {"status": "success", "wallet": wallet,
+                          "tx_hash": getattr(err, "tx_hash", "")}
+            else:
+                unknown = getattr(err, "kind", "") in (
+                    "unknown", "idempotency")
+                result = {"status": "unknown" if unknown else "error",
+                          "wallet": wallet,
+                          "error": safe_error(err, secrets=(key,))}
             # Notify best-effort + teredaksi: kegagalan notify dan
             # error yang menggemakan key tidak bocor/tidak raise.
             notify_result(cfg, result, log=safe_log, poster=poster)

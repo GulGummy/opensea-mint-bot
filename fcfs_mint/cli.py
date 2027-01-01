@@ -191,12 +191,23 @@ def main(argv=None) -> int:
                         help="mode watcher: pantau watchlist di config; "
                              "mint otomatis hanya kalau "
                              "watch_auto_mint=true")
+    parser.add_argument("--state-file", default="",
+                        help="override state_file idempotency config "
+                             "(lokal, izin 600)")
+    parser.add_argument("--execution-id", default="",
+                        help="ID eksekusi mint ini; retry wajib ID "
+                             "sama, mint kedua disengaja wajib ID baru")
     parser.add_argument("--watch-rounds", type=int, default=0,
                         help="batasi ronde watcher (0 = ikut config)")
     args = parser.parse_args(argv)
 
     try:
         cfg = load_config(args.config)
+        if args.state_file:
+            cfg.state_file = args.state_file
+        if args.execution_id:
+            cfg.execution_id = args.execution_id
+        cfg.validate()
     except (ConfigError, SafetyError, ValueError, OSError) as err:
         print("gagal: %s" % err, file=sys.stderr)
         return 2

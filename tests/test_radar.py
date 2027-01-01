@@ -378,7 +378,10 @@ class RadarFlow(unittest.TestCase):
 
     def test_revert_final_releases_slot_counts_spent_then_retry(self):
         cfg = radar_cfg(self.state_file, gas_limit=20000)
-        self.rpc.receipts = [{"status": "0x0", "blockNumber": "0x7b"}]
+        # Receipt revert kedua = recovery idempotency mengecek tx lama
+        # sebelum klaim dilepas untuk retry.
+        self.rpc.receipts = [{"status": "0x0", "blockNumber": "0x7b"},
+                             {"status": "0x0", "blockNumber": "0x7b"}]
         out = self.run_radar(self.make(cfg=cfg))
         self.assertEqual(out["results"][0]["status"], "error")
         with open(self.state_file) as fh:

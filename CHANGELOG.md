@@ -1,5 +1,29 @@
 # Changelog
 
+## 1.7.6 — 2027-01-01
+
+- Idempotency FCFS utama: eksekusi mint diklaim di state persisten
+  lokal (`state_file`, bawaan `~/.fcfs-mint-bot/fcfs-state.json`,
+  izin 600) sebelum broadcast di CLI/quick/schedule/hide mint/
+  watcher/multi-wallet/Radar. Hash + nonce disimpan sebelum kirim;
+  replacement speed-up tercatat hash baru nonce sama persis.
+  Lock file per eksekusi mengikat proses lain di mesin yang sama
+  tanpa menserialisasi multi-wallet paralel.
+- Tx unknown/timeout/restart tidak bisa mint kedua: run ulang
+  ditolak sampai tx lama dicek (receipt semua hash termasuk
+  replacement, tx object, nonce latest/pending). Klaim hanya
+  dilepas bila tx lama terbukti revert, gagal sebelum broadcast,
+  klaim tanpa hash dari proses mati, atau nonce belum terpakai
+  (eksekusi baru dipaksa nonce sama = replacement). Nonce terpakai
+  tanpa receipt, tx pending, state rusak/symlink = fail closed.
+- `execution_id` config/`--execution-id`: retry wajib ID sama,
+  mint kedua disengaja wajib ID baru, ID sama intent beda ditolak.
+  Tanpa ID, identitas dari chain+wallet+intent calldata/quantity.
+  `--state-file` di semua jalur FCFS utama.
+- Tes regresi timeout/restart, dua proses hanya satu broadcast,
+  replacement nonce sama, revert dicek sebelum dilepas, klaim
+  hash/nonce sebelum broadcast, state rusak/symlink fail closed.
+
 ## 1.7.5 — 2027-01-01
 
 - Radar default **lapor saja, auto-mint mati**: config contoh

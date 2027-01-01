@@ -330,7 +330,38 @@ python3 -m fcfs_mint --config config.json --all-wallets --dry-run
 python3 -m fcfs_mint --config config.json --wallet-count 3 --dry-run
 ```
 
-### 7. Watcher
+### 7. Idempotency: tx unknown tidak bisa mint kedua
+
+FCFS utama (CLI, quick, schedule, hide mint, watcher, multi-wallet,
+dan mint Radar) mengklaim eksekusi di state persisten lokal
+`state_file` (bawaan `~/.fcfs-mint-bot/fcfs-state.json`, izin `600`,
+parent `700`) **sebelum broadcast**. Hash + nonce tx disimpan
+sebelum `eth_sendRawTransaction`; replacement speed-up tercatat
+sebagai hash baru dengan **nonce sama persis**, bukan mint baru.
+Lock file per eksekusi mengikat proses lain di mesin yang sama,
+sedangkan lock state hanya selama baca/tulis supaya multi-wallet
+paralel tidak terserialisasi.
+
+Run ulang sesudah timeout/unknown/restart ditolak sampai tx lama
+dicek dulu (receipt semua hash termasuk replacement, tx object,
+nonce latest/pending). Klaim hanya dilepas bila tx lama terbukti
+revert, terbukti gagal sebelum broadcast, klaim lama tanpa hash
+(proses lama mati sebelum broadcast), atau hash/nonce lama terbukti
+belum terpakai — pada kasus terakhir eksekusi baru dipaksa nonce
+yang sama, jadi hanya bisa jadi replacement, bukan mint kedua.
+Nonce terpakai tanpa receipt hash klaim, tx pending, receipt belum
+final, state rusak, atau symlink state = berhenti fail closed.
+
+Identitas eksekusi bawaan diturunkan dari chain + wallet + intent
+calldata/quantity. Mint kedua yang **disengaja** untuk target sama
+wajib `execution_id` baru eksplisit (config atau `--execution-id`);
+retry eksekusi yang sama wajib ID yang sama persis, dan ID sama
+untuk intent berbeda ditolak. `--state-file` mengoverride path
+state. State wajib file lokal di mesin yang sama (flock tidak
+mengikat mesin lain) dan jangan dihapus/di-share: isinya hash,
+nonce, status, dan riwayat eksekusi wallet.
+
+### 8. Watcher
 
 Isi `watchlist` di config (lihat `config.watch.example.json`), lalu:
 
@@ -346,7 +377,7 @@ jalurnya tetap simulasi wajib + cap + cek bahaya + deteksi allowlist.
 Default-nya watcher hanya melaporkan. Mint otomatis itu opt-in
 berisiko: bot akan mengirim transaksi tanpa kamu lihat saat itu juga.
 
-### 8. Notifikasi
+### 9. Notifikasi
 
 Hasil mint selalu ditulis terstruktur di log (`hasil mint: ...` dan
 `hasil-json: {...}`). Untuk notifikasi keluar, set env
@@ -380,6 +411,8 @@ lain mengirim data hasil mint-mu ke mereka.
 | `max_retries` | Maksimal speed-up saat pending |
 | `pending_timeout_seconds` | Pending berapa lama sebelum speed-up |
 | `receipt_timeout_seconds` | Batas tunggu receipt |
+| `state_file` | State idempotency persisten lokal izin 600; klaim sebelum broadcast, tx unknown tidak mint kedua |
+| `execution_id` | ID eksekusi; retry wajib sama, mint kedua disengaja wajib ID baru; kosong = dari intent calldata |
 | `collection_slug` | Slug koleksi OpenSea (seadrop, alternatif contract) |
 | `seadrop_contract` | Alamat SeaDrop (default resmi OpenSea) |
 | `fee_recipient` | Penerima fee SeaDrop (default OpenSea) |

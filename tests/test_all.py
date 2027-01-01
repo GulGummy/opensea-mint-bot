@@ -83,8 +83,14 @@ class MockRpc:
         raise AssertionError("method tak terduga: " + method)
 
 
+def _test_state_file():
+    return os.path.join(tempfile.mkdtemp(prefix="fcfs-state-"),
+                        "state.json")
+
+
 def generic_cfg(**kw):
     base = dict(rpc_url="https://rpc.example", chain_id=1, contract=NFT,
+                state_file=_test_state_file(),
                 function_signature="mint(uint256)", args=[1],
                 value_wei=10**15, max_value_wei=10**16,
                 poll_interval_seconds=0.01, pending_timeout_seconds=0.05,
@@ -95,6 +101,7 @@ def generic_cfg(**kw):
 
 def seadrop_cfg(**kw):
     base = dict(rpc_url="https://rpc.example", chain_id=1, mode="seadrop",
+                state_file=_test_state_file(),
                 contract=NFT, max_value_wei=10**18, quantity=2,
                 poll_interval_seconds=0.01)
     base.update(kw)

@@ -29,5 +29,7 @@
   "watch_interval_seconds": 60,
   "watch_auto_mint": false,
   "watch_max_rounds": 0,
-  "watch_max_mint_attempts": 3
+  "watch_max_mint_attempts": 3,
+  "state_file": "~/.fcfs-mint-bot/fcfs-state.json",
+  "execution_id": ""
 }

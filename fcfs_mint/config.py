@@ -294,6 +294,15 @@ class Config:
     max_retries: int = 3                # retry speed-up saat pending
     pending_timeout_seconds: float = 20.0
     receipt_timeout_seconds: float = 300.0
+    # Idempotency FCFS utama: state persisten lokal (izin 600) yang
+    # mengklaim eksekusi sebelum broadcast. Tx unknown/timeout tidak
+    # bisa mint kedua pada run ulang; eksekusi baru wajib cek tx lama
+    # dulu. execution_id kosong = identitas diturunkan dari intent
+    # calldata; mint kedua yang disengaja untuk target sama wajib
+    # execution_id baru eksplisit. Retry eksekusi yang sama wajib
+    # memakai execution_id yang sama persis.
+    state_file: str = "~/.fcfs-mint-bot/fcfs-state.json"
+    execution_id: str = ""
     # khusus seadrop
     collection_slug: str = ""
     seadrop_contract: str = "0x00005EA00Ac477B1030CE78506496e8C2dE24bf5"
@@ -466,6 +475,20 @@ class Config:
         if self.webhook_url:
             validate_url(self.webhook_url, "webhook",
                          allow_local=bool(self.allow_local_webhook))
+        if not isinstance(self.state_file, str) \
+                or not self.state_file.strip():
+            raise ConfigError(
+                "state_file idempotency wajib path lokal non-kosong")
+        self.state_file = os.path.normpath(
+            os.path.expanduser(self.state_file.strip()))
+        if not isinstance(self.execution_id, str) \
+                or len(self.execution_id) > 128 \
+                or (self.execution_id and not re.fullmatch(
+                    r"[A-Za-z0-9][A-Za-z0-9._:-]*",
+                    self.execution_id)):
+            raise ConfigError(
+                "execution_id harus 1-128 karakter "
+                "[A-Za-z0-9._:-] (tanpa spasi/rahasia)")
         if self.watch_interval_seconds <= 0:
             raise ConfigError("watch_interval_seconds harus > 0")
         if self.watch_max_rounds < 0:
