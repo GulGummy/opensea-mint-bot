@@ -10,6 +10,11 @@
     "@walletconnect/sign-client": "2.26.2",
     "ethers": "6.18.0"
   },
+  "overrides": {
+    "ethers": {
+      "ws": "8.23.4"
+    }
+  },
   "scripts": {
     "test": "node --test test/security.test.js",
     "check": "for f in *.js test/*.js; do node --check \"$f\" || exit 1; done"

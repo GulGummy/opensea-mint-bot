@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.4.4 — 2027-01-01
+
+- Perbaikan CI `npm audit` signer: `ws` transitif bawaan ethers
+  8.23.1 rentan DoS GHSA-w7p6-25gg-jppr, di-override terpin ke
+  8.23.4 di `signer/package.json` + lockfile (integrity tercatat).
+  `ws` 7.5.16 jalur WalletConnect sudah aman. Audit CI tetap
+  `--audit-level=high`, tidak dilonggarkan. Tes regresi mengunci
+  semua salinan `ws` di lockfile di atas versi aman.
+
 ## 1.4.3 — 2027-01-01
 
 - Perbaikan rekomendasi audit GPT v1.4.2 (tes yang benar-benar
