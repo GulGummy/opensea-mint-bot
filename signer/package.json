@@ -3,10 +3,16 @@
   "version": "1.0.0",
   "private": true,
   "description": "WalletConnect signer with one-time approval gates and opt-in dissected auto-policy for OpenSea",
-  "engines": { "node": ">=18" },
+  "engines": {
+    "node": ">=18"
+  },
   "dependencies": {
     "@walletconnect/sign-client": "2.26.2",
     "ethers": "6.18.0",
     "global-agent": "3.0.0"
+  },
+  "scripts": {
+    "test": "node --test test/security.test.js",
+    "check": "for f in *.js test/*.js; do node --check \"$f\" || exit 1; done"
   }
 }

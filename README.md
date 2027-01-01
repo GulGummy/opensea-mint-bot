@@ -85,8 +85,26 @@ menambah/mengubah dependency tanpa meninjau perubahan lockfile-nya.
   bot ditolak secara bawaan dan tetap manual lewat flag
   `allow_unverified_seadrop_contract` sesudah verifikasi sendiri.
 - RPC/webhook/API: hostname publik di-resolve sebelum fetch dan
-  ditolak bila resolve ke IP private/internal/metadata (anti DNS
-  rebinding); redirect tidak diikuti.
+  ditolak bila resolve ke IP private/internal/metadata/reserved
+  (anti DNS rebinding); redirect tidak diikuti. Range fake-IP
+  `198.18.0.0/15` ditolak secara bawaan; hanya jaringan fake-IP
+  sendiri yang dipercaya boleh menyalakan `FCFS_ALLOW_FAKE_IP_DNS=1`.
+  Catatan jujur: resolusi dicek terpisah dari koneksi aktual, jadi
+  jendela TOCTOU sangat kecil tetap ada (belum DNS pinning).
+- Koleksi multi-chain/multi-deployment tidak dipilih diam-diam:
+  bot berhenti dan menampilkan pilihan, kamu memilih eksplisit
+  `--chain`/`--contract` (mode hide) atau `chain_id` config cocok.
+- Approval signer wajib calldata exact; approval `dataPrefix` lama
+  ditolak. File key signer wajib file asli milik user ini izin
+  persis `600` (symlink/longgar ditolak, fail closed di platform
+  non-POSIX).
+- Kriptografi Python bot ini murni stdlib dan **tidak constant-time**
+  (risiko timing lokal; lihat `fcfs_mint/secp256k1.py`). Wallet burner
+  saldo kecil + mesin tepercaya adalah mitigasinya; untuk nilai
+  lebih besar pakai signer WalletConnect (ethers/native).
+- `./scan-leak.sh` fail closed: exit 0 hanya bila working tree DAN
+  riwayat git benar-benar ter-scan bersih; bukan repo git / belum
+  ada commit = exit 2, bukan bersih.
 - File state signer (sesi WalletConnect, policy, approval, daftar
   origin, API key) adalah rahasia setara key: simpan di luar repo,
   izin ketat, jangan di-commit, jangan di-share. `.gitignore` repo ini
@@ -383,13 +401,19 @@ python3 -m unittest discover -s tests -v
 Tests offline (mock RPC) mencakup vektor Keccak/secp256k1/EIP-155,
 penolakan calldata berbahaya, dry-run, revert, speed-up pending, alur
 SeaDrop termasuk deteksi allowlist, gas otomatis + cap, multi-wallet,
-watcher, webhook, dan probe read-only.
+watcher, webhook, probe read-only, dan regresi audit (scan-leak
+fail-closed, ABI ketat, nonce terjadwal, deployment eksplisit).
+Signer: `cd signer && npm test` (tes keamanan file/gate/conduit).
+CI GitHub Actions menjalankan unit test Python, syntax check + tes
+signer, `npm audit`, dan scan-leak; kegagalan scan menggagalkan
+pipeline. Runtime teruji lokal: Python 3.12, Node 24.
 
 ## Batasan
 
 - Hanya EVM. Solana tidak didukung.
-- ABI encoder mendukung tipe umum (uint/int, address, bool, bytesN,
-  bytes, string, array 1 dimensi); tuple/struct tidak didukung.
+- ABI encoder mendukung uint/int, address, bool, bytesN, bytes,
+  string, array dinamis/tetap/bersarang, dan tuple bersarang, dengan
+  validasi tipe/nilai ketat (mis. bool string `"false"` ditolak).
 - Satu transaksi mint per wallet per run (multi-wallet = banyak wallet paralel).
 - Kecepatan akhir ditentukan RPC dan jaringan, bukan bot ini.
 - Harga/fee yang berubah di detik terakhir bisa membuat simulasi

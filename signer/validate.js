@@ -58,13 +58,20 @@ function isPrivateHost(hostname) {
   if (v4) {
     const [a, b] = [Number(v4[1]), Number(v4[2])];
     if ([a, b, Number(v4[3]), Number(v4[4])].some(n => n > 255)) return true;
+    const c = Number(v4[3]);
     return a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) ||
       (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) ||
-      (a === 100 && b >= 64 && b <= 127) || a >= 224;
+      (a === 100 && b >= 64 && b <= 127) || a >= 224 ||
+      (a === 198 && (b === 18 || b === 19)) || // benchmarking/fake-ip
+      (a === 192 && b === 0 && (c === 0 || c === 2)) || // IETF special/TEST-NET-1
+      (a === 198 && b === 51 && c === 100) || // TEST-NET-2
+      (a === 203 && b === 0 && c === 113); // TEST-NET-3
   }
   if (h.includes(':')) { // IPv6 literal
     if (h === '::1' || h === '::') return true;
     if (/^fe[89ab]/.test(h) || /^f[cd]/.test(h)) return true; // link-local / ULA
+    if (h.startsWith('2001:db8:') || h === '2001:db8::') return true; // documentation
+    if (h.startsWith('64:ff9b:1:')) return true; // local-use NAT64
     const mapped = h.match(/::ffff:(\d+\.\d+\.\d+\.\d+)$/);
     if (mapped) return isPrivateHost(mapped[1]);
     return false;

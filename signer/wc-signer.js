@@ -9,6 +9,7 @@ const fs=require('fs'),path=require('path');
 const SignClient=require('@walletconnect/sign-client').default;
 const {ethers}=require('ethers');
 const gate=require('./gate');
+const secureFile=require('./secure-file');
 const wcstore=require('./wc-storage');
 const DAEMON=process.argv.includes('--daemon')||process.env.AGENT_WALLET_WC_DAEMON==='1';
 const validate=require('./validate');
@@ -19,7 +20,10 @@ const redact=m=>String(m||'').replace(/wc:[^\s]+/gi,'wc:[redacted]').replace(/0x
 const log=(...a)=>console.log(...a.map(x=>typeof x==='string'?redact(x):x));
 const CHAINS={'eip155:57073':'https://rpc-gel.inkonchain.com','eip155:8453':'https://mainnet.base.org','eip155:1':'https://ethereum-rpc.publicnode.com'};
 for(const u of Object.values(CHAINS))validate.validateRpcUrl(u);
-const key=fs.readFileSync(process.env.AGENT_WALLET_KEY_FILE||'./evm.key','utf8').trim();
+// Private key: symlink ditolak, file reguler milik user ini, izin
+// persis 600, dibaca lewat satu descriptor O_NOFOLLOW (secure-file.js).
+// Isi key tidak pernah dicetak/log.
+const key=secureFile.readSecretFile(process.env.AGENT_WALLET_KEY_FILE||'./evm.key','key').trim();
 const baseWallet=new ethers.Wallet(key);
 log('wallet siap');
 (async()=>{
@@ -112,7 +116,7 @@ log('wallet siap');
  if(DAEMON){
   const hbFile=path.join(path.dirname(wcstore.FILE),'wc-signer.heartbeat.json');
   const beat=()=>{const hb={ts:new Date().toISOString(),pid:process.pid,sessions:approvedSessions.size};
-   try{fs.writeFileSync(hbFile,JSON.stringify(hb),{mode:0o600});}catch{}
+   try{secureFile.writePrivateFileAtomic(hbFile,JSON.stringify(hb),'heartbeat');}catch{}
    log('heartbeat',hb.ts,'sessions',approvedSessions.size);};
   beat();setInterval(beat,30000);
   // Watch for a fresh pairing URI dropped by the operator.

@@ -1,5 +1,46 @@
 # Changelog
 
+## 1.4.0 — 2027-01-01
+
+- Perbaikan temuan audit GPT v1.3.0 (P0/P1/P2):
+  - `scan-leak.sh` fail closed: working tree dan riwayat git
+    dipisah; bukan repo git/belum ada commit/git error = exit 2,
+    tidak pernah menyatakan bersih. Pola diperluas (private key
+    assignment, PEM, token GitHub).
+  - Signer membaca private key lewat `signer/secure-file.js`:
+    `O_NOFOLLOW` + `fstat` descriptor yang dibuka, file reguler
+    milik user ini, izin persis `600`, symlink ditolak, platform
+    non-POSIX fail closed. Storage/registry/auto-policy/approval
+    memakai jalur yang sama; file korup/longgar/symlink ditolak,
+    bukan diam-diam dikosongkan/di-chmod. Tulis state atomik
+    `O_EXCL` tmp + rename.
+  - Alamat conduit auto-policy diperbaiki ke operator terverifikasi
+    `0x1E0049783F008A0085193E00003D00cd54003c71` per chain
+    (1/8453/57073; `ConduitController.getConduit` on-chain + docs
+    ProjectOpenSea/seaport). Nilai lama `0x00963f...` tidak
+    terverifikasi dan sekarang ditolak auto-approval.
+  - ABI encoder ketat: bool string ditolak, lebar uint/int dan
+    bytesN divalidasi, tuple/array bersarang+tetap didukung.
+  - Approval `dataPrefix` ditolak; calldata wajib exact.
+  - Nonce terjadwal: lock per wallet dalam proses + cek ulang nonce
+    sebelum broadcast; berubah = simulasi ulang + sign ulang,
+    mundur = berhenti. Wallet burner khusus tetap wajib.
+  - DNS: range fake-IP `198.18.0.0/15` ditolak bawaan, opt-in
+    eksplisit `FCFS_ALLOW_FAKE_IP_DNS=1`; host reserved signer
+    diperketat. TOCTOU resolusi-vs-koneksi tetap ada (belum pinning).
+  - Deployment koleksi multi-chain dipilih eksplisit
+    `--chain`/`--contract`/`chain_id`, tidak lagi `contracts[0]`.
+  - secp256k1: validasi key/hash, `verify_hash`, retry kandidat
+    RFC6979, test vector deterministik; didokumentasikan tidak
+    constant-time (zero-dependency, belum migrasi native).
+  - CI GitHub Actions: unit test Python, syntax check + tes signer
+    (`node --test`), `npm audit`, scan-leak fail-closed.
+- Kompatibilitas: approval `dataPrefix` lama berhenti bekerja;
+  file key/state signer berizin longgar/symlink sekarang ditolak
+  (chmod 600 file aslinya); jaringan fake-IP perlu
+  `FCFS_ALLOW_FAKE_IP_DNS=1`; koleksi multi-deployment perlu pilihan
+  eksplisit.
+
 ## 1.3.0 — 2027-01-01
 
 - Anti DNS rebinding: hostname RPC/webhook/API OpenSea di-resolve

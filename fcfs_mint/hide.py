@@ -45,7 +45,7 @@ from .keccak import keccak256
 from .keys import load_private_key, read_secret_file
 from .quick import CHAINS, parse_opensea_link, resolve_chain
 from .rpc import RpcClient, RpcError, no_redirect_opener
-from .seadrop import SeaDropError, probe_drop
+from .seadrop import SeaDropError, probe_drop, select_deployment
 from .secp256k1 import private_to_address, sign_hash
 
 API_BASE = "https://api.opensea.io/api/v2"
@@ -143,7 +143,7 @@ class OpenSeaClient:
                          % quote(chain, safe="-"), body)
 
 
-def resolve_collection(client, slug):
+def resolve_collection(client, slug, chain="", contract=""):
     """Slug -> {slug, contract, chain, chain_id, fees:[{bps,recipient,required}]}"""
     try:
         slug = parse_opensea_link(slug).get("slug") or ""
@@ -153,12 +153,13 @@ def resolve_collection(client, slug):
         raise HideError("slug kosong/tidak valid")
     slug = validate_slug(slug)
     payload = client.get_collection(slug)
-    contracts = payload.get("contracts") or []
-    if not contracts or not contracts[0].get("address"):
-        raise HideError("kontrak untuk slug %r tidak ditemukan di API" % slug)
-    if not _ADDR_RE.match(contracts[0]["address"] or ""):
-        raise HideError("alamat kontrak dari API tidak valid")
-    chain = (contracts[0].get("chain") or "").lower()
+    try:
+        chosen, deployments = select_deployment(
+            payload.get("contracts") or [], chain=chain,
+            contract=contract)
+    except SeaDropError as err:
+        raise HideError("slug %r: %s" % (slug, err)) from err
+    chain = chosen["chain"]
     if chain not in CHAINS:
         raise HideError("chain %r dari API tidak dikenal bot ini "
                         "(pilihan: %s)" % (chain, ", ".join(sorted(CHAINS))))
@@ -178,8 +179,9 @@ def resolve_collection(client, slug):
         raise HideError("total fee wajib API >= 100% harga; ditolak")
     return {"slug": payload.get("collection") or slug,
             "name": payload.get("name") or "",
-            "contract": contracts[0]["address"],
-            "chain": chain, "chain_id": CHAINS[chain][0], "fees": fees}
+            "contract": chosen["address"],
+            "chain": chain, "chain_id": CHAINS[chain][0], "fees": fees,
+            "deployments": deployments}
 
 
 # --- EIP-712 Seaport OrderComponents -------------------------------------
@@ -391,6 +393,12 @@ def _client(args, fetcher=None):
 def _add_common(p):
     p.add_argument("--api-key-file", default="",
                    help="file API key (bawaan %s)" % DEFAULT_API_KEY_FILE)
+    p.add_argument("--chain", default="",
+                   help="pilih deployment chain ini bila koleksi "
+                        "multi-chain (wajib bila ambigu)")
+    p.add_argument("--contract", default="",
+                   help="pilih deployment kontrak ini bila koleksi "
+                        "punya banyak deployment")
 
 
 def main(argv=None, fetcher=None, rpc_factory=None, now=time.time) -> int:
@@ -427,8 +435,6 @@ def main(argv=None, fetcher=None, rpc_factory=None, now=time.time) -> int:
 
     pl = sub.add_parser("list", help="listing Seaport via API")
     pl.add_argument("link", help="link koleksi/slug (fee+chain dari API)")
-    pl.add_argument("--contract", default="",
-                    help="kontrak NFT (bawaan: dari API slug)")
     pl.add_argument("--token-id", required=True)
     pl.add_argument("--price-wei", type=int, default=0)
     pl.add_argument("--price-eth", default="",
@@ -456,7 +462,9 @@ def main(argv=None, fetcher=None, rpc_factory=None, now=time.time) -> int:
     args = p.parse_args(argv)
     try:
         client = _client(args, fetcher=fetcher)
-        info = resolve_collection(client, args.link)
+        info = resolve_collection(client, args.link,
+                                  chain=args.chain,
+                                  contract=args.contract)
     except HideError as err:
         print("berhenti: %s" % err, file=sys.stderr)
         return 1
@@ -517,8 +525,8 @@ def main(argv=None, fetcher=None, rpc_factory=None, now=time.time) -> int:
     if args.post and not args.yes:
         print("berhenti: --post butuh --yes", file=sys.stderr)
         return 2
-    # --contract wajib cocok kontrak slug dari API (slug selalu ada di
-    # jalur list); kontrak lain = listing koleksi yang salah, tolak.
+    # --contract sudah dipakai memilih deployment di resolve; cek
+    # ulang di sini sebagai pertahanan berlapis.
     if args.contract and args.contract.lower() != info["contract"].lower():
         print("berhenti: --contract %s tidak cocok kontrak slug %s "
               "(%s); ditolak" % (args.contract, info["slug"],

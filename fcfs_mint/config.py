@@ -20,7 +20,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from urllib.parse import urlsplit
 
-from .abi import canonical_type, encode_call, parse_signature, selector
+from .abi import (_array_parts, _split_types, canonical_type,
+                  encode_call, parse_signature, selector)
 
 # Selector yang tidak pernah boleh dikirim bot mint ini:
 # approve, increaseAllowance, setApprovalForAll, transfer, transferFrom,
@@ -201,7 +202,14 @@ def resolve_public_url(url: str, kind: str = "rpc",
             raise SafetyError(
                 "hasil DNS %s untuk host %s tidak valid: %r; ditolak"
                 % (kind, host, ip_text))
-        if not ip.is_global and ip not in ipaddress.ip_network("198.18.0.0/15"):
+        # 198.18.0.0/15 = range benchmarking yang dipakai proxy
+        # fake-IP lokal. Default DITOLAK; hanya lolos bila operator
+        # eksplisit set FCFS_ALLOW_FAKE_IP_DNS=1 (jaringan fake-IP
+        # sendiri yang dipercaya). Range non-global lain selalu tolak.
+        fake_ip_ok = os.environ.get("FCFS_ALLOW_FAKE_IP_DNS") == "1"
+        if not ip.is_global and not (
+                fake_ip_ok
+                and ip in ipaddress.ip_network("198.18.0.0/15")):
             raise SafetyError(
                 "host %s (%s) resolve ke IP non-publik %s; ditolak "
                 "(anti DNS rebinding ke internal)" % (host, kind, ip))
@@ -531,10 +539,16 @@ def _scan_arg_value(type_name: str, value, depth: int = 0):
     if depth > _MAX_SCAN_DEPTH:
         raise SafetyError("argumen bersarang terlalu dalam; ditolak")
     t = canonical_type(type_name)
-    if t.endswith("[]"):
+    arr = _array_parts(t)
+    if arr:
         if isinstance(value, (list, tuple)):
             for item in value:
-                _scan_arg_value(t[:-2], item, depth + 1)
+                _scan_arg_value(arr[0], item, depth + 1)
+        return
+    if t.startswith("("):
+        if isinstance(value, (list, tuple)):
+            for sub_t, item in zip(_split_types(t[1:-1]), value):
+                _scan_arg_value(sub_t, item, depth + 1)
         return
     if t == "bytes" or (t.startswith("bytes") and t[5:].isdigit()):
         if isinstance(value, (bytes, bytearray)):

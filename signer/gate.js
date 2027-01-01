@@ -42,24 +42,16 @@
 // the operator restarting the signer with a different env value can.
 const fs = require('fs'), path = require('path'), crypto = require('crypto'), os = require('os');
 const validate = require('./validate');
+const secureFile = require('./secure-file');
 const DIR = process.env.WALLET_APPROVAL_DIR || path.join(os.homedir(), '.agent-wallet', 'approvals');
 // Approval dir must be private: not a symlink, owned by us, mode 0700.
 // A shared/world-readable dir would let other local users plant approvals.
 function ensureDir() {
-  fs.mkdirSync(DIR, { recursive: true, mode: 0o700 });
-  const st = fs.lstatSync(DIR);
-  if (st.isSymbolicLink() || !st.isDirectory()) throw new Error('STOP folder approval bukan direktori asli: ' + DIR);
-  if (process.getuid && st.uid !== process.getuid()) throw new Error('STOP folder approval bukan milik user ini: ' + DIR);
-  if (st.mode & 0o077) fs.chmodSync(DIR, 0o700);
-  return DIR;
+  return secureFile.ensurePrivateDir(DIR, 'approval');
 }
-function safeRead(name) { // regular, owner-owned, 0600, no symlink
+function safeRead(name) { // O_NOFOLLOW fd + fstat: regular, owner, 0600
   ensureDir();
-  const src = path.join(DIR, name), st = fs.lstatSync(src);
-  if (st.isSymbolicLink() || !st.isFile()) throw new Error('STOP file approval bukan file asli: ' + name);
-  if (process.getuid && st.uid !== process.getuid()) throw new Error('STOP file approval bukan milik user ini: ' + name);
-  if (st.mode & 0o077) throw new Error('STOP file approval ' + name + ' harus chmod 600');
-  return fs.readFileSync(src, 'utf8');
+  return secureFile.readPrivateFile(path.join(DIR, name), 'approval ' + name);
 }
 const MAX_TTL = 15 * 60 * 1000;
 const MAX_VALUE = (() => { try { const v = BigInt(process.env.AGENT_WALLET_MAX_VALUE_WEI || '50000000000000000'); return v > 0n ? v : 0n; } catch { return 0n; } })();
@@ -85,7 +77,7 @@ function claim(name, validate) {
   const dst = src + '.claimed.' + crypto.randomBytes(4).toString('hex');
   try { fs.renameSync(src, dst); } catch { return null; } // raced: already claimed
   try {
-    const ap = parseApproval(fs.readFileSync(dst, 'utf8'), name); // claimed copy, same private dir
+    const ap = parseApproval(secureFile.readPrivateFile(dst, 'approval ' + name), name); // claimed copy, same private dir
     validate(ap);
     return ap;
   } finally { try { fs.unlinkSync(dst); } catch {} }
@@ -208,7 +200,11 @@ function checkTx(tx, chainId, origin, opts) {
   const ap = need('approve.json', 'tx ' + tx.to + ' value ' + value + ' origin=' + origin, a => {
     checkOrigin(a, origin, 'tx');
     if (Number(a.chainId) !== Number(chainId)) throw new Error('STOP approval tx chainId wajib & harus cocok');
-    const dataOk = a.dataPrefix ? norm.data.startsWith(String(a.dataPrefix).toLowerCase()) : String(a.data || '0x').toLowerCase() === norm.data;
+    // Exact calldata match only. dataPrefix approvals are refused:
+    // a matching prefix would let trailing parameters change.
+    if (a.dataPrefix != null)
+      throw new Error('STOP approval tx dataPrefix tidak didukung lagi; pakai data exact');
+    const dataOk = String(a.data || '0x').toLowerCase() === norm.data;
     if (!eq(a.to, tx.to) || !dataOk || validate.parseUint(a.value == null ? 0 : a.value, 'value approval') !== value)
       throw new Error('STOP approval tx to/data/value tidak cocok');
     maxGas = a.maxGas != null ? BigInt(a.maxGas) : 0n;
