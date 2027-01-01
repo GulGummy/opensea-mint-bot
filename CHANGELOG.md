@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.4.6 — 2027-01-01
+
+- Validasi final audit GPT v1.4.5, tanpa fitur mint baru:
+  - "ws 0.3.5" yang ditandai audit ternyata BUKAN package `ws`,
+    melainkan `crossws` 0.3.5. Jalurnya dari lockfile:
+    `@walletconnect/sign-client` -> `@walletconnect/core` ->
+    `@walletconnect/keyvaluestorage` -> `unstorage` 1.17.6 ->
+    `h3` 1.15.11 -> `crossws` 0.3.5. Tidak ada `ws` kuno yang
+    perlu di-override: package `ws` asli hanya dua salinan,
+    8.23.4 (jalur ethers, override terpin) dan 7.5.16 (jalur
+    WalletConnect), keduanya di atas versi fix advisory-nya.
+    Tes regresi mengunci pembedaan `crossws` vs `ws` ini.
+  - Native ECDSA (coincurve) dan Gitleaks wajib benar-benar
+    jalan di tes/CI, bukan skip: dua tes yang gagal di
+    lingkungan audit GPT disebabkan dependency itu belum
+    terpasang di sana, bukan bug kode. Tesnya tidak dilemahkan.
+- Kompatibilitas: tidak berubah dari 1.4.5.
+
 ## 1.4.5 — 2027-01-01
 
 - Perbaikan CI `npm audit` signer: `es-toolkit` 1.45.1 transitif
