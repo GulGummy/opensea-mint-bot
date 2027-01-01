@@ -13,6 +13,11 @@ from .secp256k1 import parse_private_key
 
 ENV_NAME = "FCFS_PRIVATE_KEY"
 
+# Batas keras multi-wallet: maks 10 wallet burner mint barengan.
+# Lebih dari itu ditolak di config, CLI, watcher, dan Radar supaya
+# RPC/mesin tidak kewalahan dan budget tidak meledak diam-diam.
+MAX_WALLETS = 10
+
 
 def check_secret_file(path: str, label: str = "key") -> str:
     """Validasi file rahasia; return path ter-expand (~ di-expand)."""
@@ -83,3 +88,28 @@ def reject_duplicate_keys(private_keys, context: str = "multi-wallet"):
                 "(file berbeda, isi sama); ditolak" % context)
         seen.add(key)
     return private_keys
+
+
+def validate_wallet_keys(private_keys, context: str = "multi-wallet"):
+    """Daftar key wallet: maks MAX_WALLETS, tidak ada key sama."""
+    keys = list(private_keys or [])
+    if len(keys) > MAX_WALLETS:
+        raise ValueError(
+            "%s: maks %d wallet mint barengan, config/CLI membawa "
+            "%d wallet; kurangi daftar key_files/--key-file"
+            % (context, MAX_WALLETS, len(keys)))
+    return reject_duplicate_keys(keys, context=context)
+
+
+def load_private_keys(key_files, context: str = "multi-wallet"):
+    """Muat daftar file key burner izin 600 (maks 10, key sama
+    ditolak). File key tetap lokal di luar repo, tidak pernah
+    dicetak/dimasukkan ke config JSON."""
+    paths = list(key_files or [])
+    if len(paths) > MAX_WALLETS:
+        raise ValueError(
+            "%s: maks %d wallet mint barengan, daftar file key "
+            "berisi %d; kurangi key_files/--key-file"
+            % (context, MAX_WALLETS, len(paths)))
+    return validate_wallet_keys(
+        [load_private_key(p) for p in paths], context=context)

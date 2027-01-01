@@ -160,6 +160,12 @@ auto-mint/auto-policy dinyalakan:
    fleksibel 100%: batas fee/gwei boleh naik maks 2x batas awal
    (mis. fee awal $0,10 boleh $0,20) supaya gwei lebih besar saat
    FCFS, tetapi hanya bila mint+fee tetap di dalam cap total.
+5. **Berapa wallet yang dipakai mint barengan?** Multi-wallet
+   maks 10 wallet burner mint barengan paralel; tanya pemilik mau
+   pakai berapa (1-10) dan wallet mana saja. Jangan membuat atau
+   mengisi wallet tambahan diam-diam. Cap total, budget harian,
+   dan slot berlaku **per wallet**, jadi 10 wallet berarti total
+   paparan bisa 10x cap per wallet — sebutkan itu saat konfirmasi.
 
 Aturannya keras:
 
@@ -170,7 +176,7 @@ Aturannya keras:
   mati** sampai pemilik menjawab pertanyaan itu dan policy-nya
   ditulis eksplisit dari jawaban tersebut.
 - Ulangi ringkasannya (cap total, jumlah, chain target, batas fee
-  awal + fleksibel) dan minta
+  awal + fleksibel, jumlah wallet dari maks 10) dan minta
   konfirmasi pemilik sebelum menyalakan apa pun yang otomatis.
 - Kalau pemilik belum menjawab, berhenti di dry-run/manual approval.
   Jangan menebak cap dari harga drop, saldo wallet, atau obrolan
@@ -180,7 +186,8 @@ Contoh pertanyaan ke pemilik: "Cap total per transaksi berapa
 (harga mint + gas, keras tidak boleh lewat)? Mau mint berapa biji?
 Chain fleksibel ikut link/API target atau chain tertentu saja?
 Batas fee awal berapa dan boleh naik fleksibel 100% (maks 2x)
-selama total tetap di dalam cap?"
+selama total tetap di dalam cap? Berapa wallet dipakai mint
+barengan (maks 10 wallet)?"
 
 ## Tutor singkat
 
@@ -282,13 +289,31 @@ di atas batas efektif 2x, bot berhenti. `max_fee_per_gas_wei: 0`
 berarti tanpa batas per-gas (tidak disarankan di mainnet), tetapi
 cap total tetap ditegakkan.
 
-### 6. Multi-wallet
+### 6. Multi-wallet (maks 10 wallet mint barengan)
 
 Isi `key_files` di config (daftar file key burner izin 600 di luar
-repo) atau ulang `--key-file` di CLI. Tiap wallet mint paralel,
-`quantity` dan batas per wallet berlaku untuk masing-masing, satu
-wallet gagal tidak menghentikan yang lain, hasil dilaporkan per
-wallet. Setiap wallet tetap burner saldo kecil.
+repo, **maks 10 wallet**) atau ulang `--key-file` di CLI. Kasih
+link target di config lalu bilang ke agen "pakai semua wallet":
+agen menjalankan `--all-wallets` supaya semua wallet terkonfigurasi
+mint **barengan paralel**, bukan antre satu-satu. Mau sebagian
+saja: `--wallet-count N` (1-10) memakai N wallet pertama.
+Lebih dari 10 wallet ditolak keras di config, CLI, watcher, dan
+Radar; key sama dari file berbeda juga ditolak. Tiap wallet punya
+nonce, `quantity`, cap value/fee/total mint+gas, dan batas per
+wallet drop sendiri-sendiri; satu wallet gagal/unknown tidak
+menghentikan wallet lain, hasil dilaporkan per wallet
+(`wallet_index`/`wallet_count`). Akun OpenSea dan API key cukup
+satu: wallet mint tambahan tidak perlu daftar OpenSea satu-satu,
+yang penting tiap wallet ada gas di chain target. Setiap wallet
+tetap burner saldo kecil, file key-nya lokal di luar repo dan
+tidak pernah masuk GitHub/config JSON/chat.
+
+```bash
+# semua wallet dari key_files config mint barengan untuk link target
+python3 -m fcfs_mint --config config.json --all-wallets --dry-run
+# tiga wallet pertama saja
+python3 -m fcfs_mint --config config.json --wallet-count 3 --dry-run
+```
 
 ### 7. Watcher
 
@@ -344,7 +369,7 @@ lain mengirim data hasil mint-mu ke mereka.
 | `seadrop_contract` | Alamat SeaDrop (default resmi OpenSea) |
 | `fee_recipient` | Penerima fee SeaDrop (default OpenSea) |
 | `quantity` | Jumlah mint per wallet (seadrop) |
-| `key_files` | Daftar file key burner untuk multi-wallet |
+| `key_files` | Daftar file key burner multi-wallet, maks 10 wallet mint barengan paralel (`--all-wallets` / `--wallet-count 1-10`) |
 | `webhook_url` | URL webhook notifikasi (env `FCFS_WEBHOOK_URL` menang) |
 | `watchlist` | Daftar `{contract\|collection_slug\|link, chain?, rpc_url?, label}`; chain per entri mengikuti link/API |
 | `watch_interval_seconds` | Interval pantau watcher |
@@ -447,9 +472,17 @@ dikenal bot; persempit ke daftar chain tertentu hanya bila pemilik
 memintanya. Isi sendiri terutama `native_usd_prices` per chain
 (harga native token dalam USD, perbarui berkala; chain tanpa harga
 tidak akan auto-mint), `rpc_urls` untuk chain tanpa RPC bawaan,
-`key_file` wallet burner izin 600, dan batas harian. Cap bawaan
-contoh adalah **total harga mint + gas terburuk <= $3 per transaksi**
-(`max_total_usd`), ditegakkan lewat cap value + cap total fee + cap
+wallet burner izin 600, dan batas harian. Wallet Radar:
+`key_files` untuk multi-wallet **maks 10 wallet mint barengan
+paralel** (contoh config), atau `key_file` lama untuk satu wallet;
+jangan isi dua-duanya. Tiap wallet nonce/cap/budget harian/slot/
+state anti-dobel sendiri, hasil per wallet, satu wallet
+gagal/unknown tidak menghentikan wallet lain pada drop yang sama,
+dan reservasi unknown tetap mengunci budget+slot wallet itu.
+Cap bawaan
+contoh adalah **total harga mint + gas terburuk <= $3 per transaksi
+per wallet** (`max_total_usd`; 10 wallet = paparan maks 10x itu),
+ditegakkan lewat cap value + cap total fee + cap
 total mint+gas bot. `initial_max_fee_usd` adalah batas fee awal
 (contoh $0,10) dan `fee_flex_percent: 100` mengizinkannya naik maks
 2x jadi $0,20 supaya gwei lebih besar, hanya bila mint+fee tetap
@@ -718,7 +751,7 @@ itu ditolak GitHub. Runtime teruji lokal: Python 3.12, Node 24.
 - ABI encoder mendukung uint/int, address, bool, bytesN, bytes,
   string, array dinamis/tetap/bersarang, dan tuple bersarang, dengan
   validasi tipe/nilai ketat (mis. bool string `"false"` ditolak).
-- Satu transaksi mint per wallet per run (multi-wallet = banyak wallet paralel).
+- Satu transaksi mint per wallet per run (multi-wallet maks 10 wallet mint barengan paralel).
 - Kecepatan akhir ditentukan RPC dan jaringan, bukan bot ini.
 - Harga/fee yang berubah di detik terakhir bisa membuat simulasi
   revert; bot berhenti daripada membayar di luar cap kamu.

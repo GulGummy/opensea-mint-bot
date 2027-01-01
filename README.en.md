@@ -124,6 +124,12 @@ auto-mint/auto-policy:
    flex is 100%: the fee/gwei limit may rise to at most 2x the
    initial limit (e.g. $0.10 -> $0.20) for larger FCFS gwei, only
    while mint+fee stays inside the total cap.
+5. **How many wallets mint together?** Multi-wallet is capped at
+   max 10 wallets minting in parallel; ask the owner how many
+   (1-10) and which wallets. Never create or fund extra wallets
+   silently. The total cap, daily budget, and slots apply **per
+   wallet**, so 10 wallets means up to 10x the per-wallet exposure
+   — say so when confirming.
 
 Hard rules:
 
@@ -134,7 +140,8 @@ Hard rules:
   off** until the owner answers those questions and the policy is
   written explicitly from those answers.
 - Repeat the summary back (total cap, quantity, target chain,
-  initial fee limit + flex) and get the
+  initial fee limit + flex, wallet count out of max 10 wallets)
+  and get the
   owner's confirmation before enabling anything automatic.
 - If the owner has not answered, stop at dry-run/manual approval.
   Do not guess a cap from the drop price, wallet balance, or
@@ -144,7 +151,8 @@ Example question for the owner: "What total cap per transaction
 (mint price + gas, hard, never exceeded)? How many mints? Flexible
 chain following the mint link/API, or specific chains only? What
 initial fee limit, and may it flex 100% (at most 2x) while the
-total stays inside the cap?"
+total stays inside the cap? How many wallets mint together
+(max 10 wallets)?"
 
 ## Quick start
 
@@ -178,10 +186,22 @@ command.
 
 ## Multi-wallet, watcher, notifications
 
-- **Multi-wallet:** list `key_files` in config or repeat
-  `--key-file`. Each wallet mints in parallel with its own quantity
-  and per-wallet limit; results are reported per wallet. Every wallet
-  stays a small-balance burner.
+- **Multi-wallet (max 10 wallets minting in parallel):** list
+  `key_files` in config (burner key files, mode `600`, outside the
+  repo) or repeat `--key-file`. Give the target link in config and
+  tell your agent "use all wallets": it runs `--all-wallets` so
+  every configured wallet mints **together in parallel**, not one
+  by one. For a subset, `--wallet-count N` (1-10) uses the first N
+  wallets. More than 10 wallets is hard-rejected in config, CLI,
+  watcher, and Radar; the same key in different files is rejected
+  too. Each wallet has its own nonce, quantity, value/fee/total
+  mint+gas caps, and drop per-wallet limit; one wallet failing or
+  going unknown does not stop the others, and results are reported
+  per wallet (`wallet_index`/`wallet_count`). One OpenSea account
+  and API key is enough: extra mint wallets do not each need an
+  OpenSea signup, they just need gas on the target chain. Every
+  wallet stays a small-balance burner; key files stay local
+  outside the repo and never enter GitHub/config JSON/chat.
 - **Watcher:** fill `watchlist` (`contract`, `collection_slug`, or
   `link` entries, each optionally with its own `chain`/`rpc_url`)
   and run `--watch`. Each entry follows its own target chain
@@ -246,8 +266,16 @@ whose official SeaDrop the bot knows; narrow it to a specific list
 only if the owner asks. Fill in `native_usd_prices` per chain
 yourself (native token USD price, refreshed regularly; a chain
 without a price never auto-mints), `rpc_urls` for chains without a
-default RPC, a `600` burner `key_file`, and daily limits. The
-example cap is **worst-case mint price + gas <= $3 per transaction**
+default RPC, `600` burner wallet(s), and daily limits. Radar
+wallets: `key_files` for multi-wallet **max 10 wallets minting in
+parallel** (example config), or the legacy single-wallet
+`key_file`; never set both. Each wallet has its own nonce, caps,
+daily budget/slots, and anti-double state, results are per wallet,
+one wallet failing or going unknown does not stop the others on
+the same drop, and an unknown reservation keeps locking that
+wallet's budget+slot. The
+example cap is **worst-case mint price + gas <= $3 per transaction
+per wallet** (10 wallets = up to 10x that exposure)
 (`max_total_usd`), enforced through the bot value cap + total-fee
 cap + total mint+gas cap. `initial_max_fee_usd` is the initial fee
 limit (example $0.10) and `fee_flex_percent: 100` lets it rise to

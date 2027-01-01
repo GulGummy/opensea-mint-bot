@@ -1,5 +1,29 @@
 # Changelog
 
+## 1.7.0 — 2027-01-01
+
+- Multi-wallet maks 10 wallet mint barengan paralel di bot,
+  watcher, dan NFT Radar. Link target + "pakai semua wallet" =
+  CLI `--all-wallets` memakai semua wallet `key_files`/`--key-file`
+  terkonfigurasi; `--wallet-count N` (1-10) memakai N wallet
+  pertama. Lebih dari 10 wallet ditolak keras di config, CLI,
+  watcher, dan Radar; key sama dari file berbeda ditolak.
+- Tiap wallet nonce, quantity, cap value/fee/total mint+gas, dan
+  batas per wallet drop sendiri; hasil per wallet
+  (`wallet_index`/`wallet_count`); satu wallet gagal/unknown tidak
+  menghentikan wallet lain. Watcher retry hanya wallet yang belum
+  berhasil; wallet sukses/unknown tidak dimint ulang.
+- Radar `key_files` (maks 10 file key burner izin 600 lokal di
+  luar repo) selain `key_file` lama satu wallet; dua-duanya diisi
+  ditolak. Budget harian, slot, state anti-dobel, dan reservasi
+  unknown per wallet; cap `max_total_usd` per transaksi per
+  wallet. Akun OpenSea/API key tetap cukup satu.
+- Dokumentasi setup ID+EN: agen wajib tanya pemilik berapa wallet
+  dipakai (1-10) dan sebutkan paparan total per wallet; contoh
+  config Radar multi-wallet. Tes mock paralel 10 wallet
+  (barrier broadcast), penolakan 11 wallet/key sama, watcher dan
+  Radar state per wallet + restart anti-dobel.
+
 ## 1.6.0 — 2027-01-01
 
 - Chain fleksibel mengikuti target mint, tidak dikunci ke satu

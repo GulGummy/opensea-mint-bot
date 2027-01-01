@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 from .abi import selector
 from .bot import MintBot, MintError
 from .config import ConfigError, SafetyError, load_config
-from .keys import load_private_key, reject_duplicate_keys
+from .keys import MAX_WALLETS, load_private_key, load_private_keys
 from .multi import run_multi
 from .rpc import RpcClient, RpcError, hex_to_int
 from .seadrop import (SeaDropError, probe_drop,
@@ -20,15 +20,39 @@ from .secp256k1 import private_to_address
 from .watcher import Watcher
 
 
-def _load_keys(cfg, key_file_args):
+def _load_keys(cfg, key_file_args, all_wallets=False,
+               wallet_count=0):
     """Daftar private key dari --key-file (bisa diulang), config
     key_files, atau env. Return [] kalau tidak ada (mode probe/watch
-    laporan saja)."""
+    laporan saja).
+
+    --all-wallets = pakai SEMUA wallet dari key_files/--key-file
+    (maks 10) mint barengan paralel untuk link target config.
+    --wallet-count N = pakai N wallet pertama (1-10). Tanpa flag,
+    daftar key yang ada tetap dipakai semua seperti sebelumnya."""
+    if wallet_count and not 1 <= wallet_count <= MAX_WALLETS:
+        raise ValueError(
+            "--wallet-count harus 1-%d wallet" % MAX_WALLETS)
     paths = list(key_file_args) or list(cfg.key_files)
+    if all_wallets and not paths:
+        raise ValueError(
+            "--all-wallets butuh key_files di config atau "
+            "--key-file berulang (maks %d file key burner izin 600 "
+            "di luar repo); env satu key bukan multi-wallet"
+            % MAX_WALLETS)
     if paths:
-        # Key sama dari file berbeda ditolak di sini juga.
-        return reject_duplicate_keys(
-            [load_private_key(p) for p in paths])
+        if wallet_count:
+            if wallet_count > len(paths):
+                raise ValueError(
+                    "--wallet-count %d melebihi %d wallet yang "
+                    "dikonfigurasi" % (wallet_count, len(paths)))
+            paths = paths[:wallet_count]
+        # Maks 10 + key sama dari file berbeda ditolak di sini juga.
+        return load_private_keys(paths)
+    if wallet_count and wallet_count != 1:
+        raise ValueError(
+            "--wallet-count %d butuh key_files/--key-file; env "
+            "hanya satu wallet" % wallet_count)
     try:
         return [load_private_key("")]
     except ValueError:
@@ -63,8 +87,10 @@ def confirmation_summary(cfg, keys, rpc_factory):
         "ringkasan konfirmasi mint:",
         "  mode %s, chain %d, RPC host %s"
         % (cfg.mode, cfg.chain_id, urlsplit(cfg.rpc_url).hostname),
-        "  wallet pengirim: %s"
-        % ", ".join(private_to_address(k) for k in keys),
+        "  wallet pengirim (%d/%d wallet, mint barengan paralel, "
+        "cap+nonce sendiri-sendiri): %s"
+        % (len(keys), MAX_WALLETS,
+           ", ".join(private_to_address(k) for k in keys)),
     ]
     if cfg.mode == "generic":
         lines += [
@@ -113,8 +139,10 @@ def watch_confirmation_summary(cfg, keys):
         "ringkasan konfirmasi watcher auto-mint:",
         "  chain %d, RPC host %s, quantity %d/wallet"
         % (cfg.chain_id, urlsplit(cfg.rpc_url).hostname, cfg.quantity),
-        "  wallet pengirim: %s"
-        % (", ".join(private_to_address(k) for k in keys) or "(tidak ada)"),
+        "  wallet pengirim (%d/%d wallet, mint barengan paralel): %s"
+        % (len(keys), MAX_WALLETS,
+           ", ".join(private_to_address(k) for k in keys)
+           or "(tidak ada)"),
         "  fungsi mintPublic(address,address,address,uint256) "
         "selector 0x%s" % selector(
             "mintPublic(address,address,address,uint256)").hex(),
@@ -137,9 +165,18 @@ def main(argv=None) -> int:
     parser.add_argument("--config", required=True, help="path config JSON")
     parser.add_argument("--key-file", action="append", default=[],
                         help="file private key wallet burner (izin 600); "
-                             "boleh diulang untuk multi-wallet, atau "
-                             "isi key_files di config, atau env "
-                             "FCFS_PRIVATE_KEY")
+                             "boleh diulang untuk multi-wallet maks "
+                             "10, atau isi key_files di config, atau "
+                             "env FCFS_PRIVATE_KEY")
+    parser.add_argument("--all-wallets", action="store_true",
+                        help="pakai semua wallet dari key_files/"
+                             "--key-file (maks 10) mint barengan "
+                             "paralel untuk link target config; "
+                             "tiap wallet cap+nonce sendiri")
+    parser.add_argument("--wallet-count", type=int, default=0,
+                        help="pakai N wallet pertama dari key_files/"
+                             "--key-file (1-10); 0 = semua yang "
+                             "dikonfigurasi")
     parser.add_argument("--dry-run", action="store_true",
                         help="simulasi saja, tidak broadcast")
     parser.add_argument("--yes", action="store_true",
@@ -206,7 +243,9 @@ def main(argv=None) -> int:
         return 0
 
     try:
-        keys = _load_keys(cfg, args.key_file)
+        keys = _load_keys(cfg, args.key_file,
+                          all_wallets=args.all_wallets,
+                          wallet_count=args.wallet_count)
     except (ValueError, PermissionError, OSError) as err:
         print("gagal: %s" % err, file=sys.stderr)
         return 2
@@ -234,8 +273,10 @@ def main(argv=None) -> int:
               "FCFS_PRIVATE_KEY, --key-file, atau key_files di config)",
               file=sys.stderr)
         return 2
-    print("mode %s, chain %d, %d wallet" % (cfg.mode, cfg.chain_id,
-                                            len(keys)))
+    print("mode %s, chain %d, %d/%d wallet%s"
+          % (cfg.mode, cfg.chain_id, len(keys), MAX_WALLETS,
+             " (semua wallet, mint barengan paralel)"
+             if len(keys) > 1 else ""))
     try:
         for line in confirmation_summary(cfg, keys, rpc_factory):
             print(line)

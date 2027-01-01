@@ -13,6 +13,7 @@ from fcfs_mint.pinned_http import pinned_request as real_pinned_request
 from fcfs_mint.radar import (NftRadar, RadarApi, RadarConfig,
                              RadarError, RadarState,
                              load_radar_config)
+from fcfs_mint.secp256k1 import private_to_address
 from test_all import MockRpc, NFT, word
 
 NOW = 1_800_000_000
@@ -257,7 +258,9 @@ class RadarFlow(unittest.TestCase):
         state.data["drops"]["ethereum:%s:contoh-drop" % NFT.lower()] = {
             "status": "claimed", "claimed_at": NOW - 7200,
             "slug": "contoh-drop", "chain": "ethereum",
-            "contract": NFT, "wallet": "0x" + "44" * 20}
+            # Record lama satu-wallet milik wallet kunci uji 1:
+            # migrasi per wallet harus tetap mengunci wallet ini.
+            "contract": NFT, "wallet": private_to_address(1)}
         state.save()
         radar = self.make()
         radar.state = state

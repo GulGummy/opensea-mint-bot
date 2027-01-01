@@ -305,8 +305,9 @@ class Config:
     allow_unverified_fee_recipient: bool = False
     quantity: int = 1                   # per wallet (multi-wallet: tiap wallet)
     opensea_api_key_env: str = "OPENSEA_API_KEY"   # dikunci daftar resmi
-    # multi-wallet: daftar file key burner (izin 600). Kosong = satu wallet
-    # dari --key-file / env FCFS_PRIVATE_KEY.
+    # multi-wallet: daftar file key burner (izin 600, MAKS 10 wallet
+    # mint barengan paralel). Kosong = satu wallet dari --key-file /
+    # env FCFS_PRIVATE_KEY. Key tetap file lokal di luar repo.
     key_files: list = field(default_factory=list)
     # notifikasi webhook generik (POST JSON). URL dari env lebih diutamakan
     # supaya tidak perlu menulis URL bertoken di config.
@@ -458,6 +459,10 @@ class Config:
                           for p in self.key_files]
         if len(set(self.key_files)) != len(self.key_files):
             raise ConfigError("key_files tidak boleh duplikat")
+        if len(self.key_files) > 10:
+            raise ConfigError(
+                "key_files maks 10 wallet mint barengan, config "
+                "membawa %d; kurangi daftar wallet" % len(self.key_files))
         if self.webhook_url:
             validate_url(self.webhook_url, "webhook",
                          allow_local=bool(self.allow_local_webhook))

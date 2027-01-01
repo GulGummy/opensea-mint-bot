@@ -10,17 +10,22 @@ Mint otomatis HANYA berjalan kalau config watch_auto_mint=True secara
 eksplisit DAN private key diberikan; jalur mint-nya tetap jalur bot
 biasa (simulasi wajib, cap value+total fee, cek calldata berbahaya,
 deteksi allowlist, tujuan SeaDrop dikenal). Default-nya watcher hanya
-melaporkan. Entri yang gagal di semua wallet TIDAK ditandai selesai:
-dicoba lagi ronde berikutnya sampai watch_max_mint_attempts, dan
-wallet yang sudah berhasil tidak di-mint ulang saat retry.
+melaporkan. Multi-wallet maks 10 mint barengan paralel, tiap wallet
+nonce/cap sendiri, satu gagal tidak menghentikan lain, hasil per
+wallet. Entri yang gagal TIDAK ditandai selesai: dicoba lagi ronde
+berikutnya sampai watch_max_mint_attempts hanya untuk wallet yang
+belum berhasil; wallet sukses dan wallet unknown (outcome tx belum
+pasti) tidak di-mint ulang saat retry.
 """
 import copy
 import inspect
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 from .bot import MintBot
 from .chains import parse_opensea_link
-from .keys import reject_duplicate_keys
+from .keys import MAX_WALLETS, validate_wallet_keys
 from .notify import notify_result
 from .rpc import RpcClient
 from .seadrop import SeaDropError, probe_drop, resolve_config_target
@@ -95,7 +100,7 @@ class Watcher:
                  poster=None, dry_run=False):
         self.cfg = cfg
         self.rpc_factory = rpc_factory
-        self.private_keys = reject_duplicate_keys(
+        self.private_keys = validate_wallet_keys(
             list(private_keys or []), context="watcher")
         self.log = log
         self.now = now
@@ -108,6 +113,8 @@ class Watcher:
         self.attempts = {}      # kunci entri -> jumlah percobaan auto-mint
         self.exhausted = set()  # entri habis batas retry (belum selesai)
         self._wallet_done = {}  # kunci entri -> {alamat wallet berhasil}
+        self._wallet_unknown = {}  # entri -> {wallet outcome belum pasti}
+        self._log_lock = threading.Lock()
 
     def _entry_key(self, entry):
         return entry.get("link") or entry.get("contract") \
@@ -243,38 +250,82 @@ class Watcher:
             event["auto_mint"] = "drop sudah tutup"
             return
         done_wallets = self._wallet_done.setdefault(key, set())
+        unknown_wallets = self._wallet_unknown.setdefault(key, set())
         pending_keys = []
         for private_key in self.private_keys:
-            if private_to_address(private_key) not in done_wallets:
+            wallet = private_to_address(private_key)
+            if wallet not in done_wallets \
+                    and wallet not in unknown_wallets:
                 pending_keys.append(private_key)
         if not pending_keys:
-            self.minted.add(key)
-            event["auto_mint"] = "semua wallet sudah berhasil"
+            if len(done_wallets) >= len(self.private_keys):
+                self.minted.add(key)
+                event["auto_mint"] = "semua wallet sudah berhasil"
+            else:
+                event["auto_mint"] = (
+                    "wallet tersisa outcome-nya unknown; tidak "
+                    "dicoba ulang otomatis (anti dobel)")
+                event["auto_mint_status"] = "unknown, cek manual"
             return
         self.attempts[key] = self.attempts.get(key, 0) + 1
-        # Jalur bot biasa: simulasi wajib, cap, cek bahaya, allowlist.
-        results = []
-        for private_key in pending_keys:
-            bot = MintBot(entry_cfg, self._rpc_for(entry_cfg),
-                          private_key,
-                          log=self.log, now=self.now, sleep=self.sleep,
-                          fetcher=self.fetcher, poster=self.poster,
-                          label=plan["label"])
+
+        def safe_log(message):
+            with self._log_lock:
+                self.log(message)
+
+        def one(index_key):
+            index, private_key = index_key
+            wallet = private_to_address(private_key)
+            # Jalur bot biasa per wallet: RPC sendiri, simulasi
+            # wajib, cap, cek bahaya, allowlist, nonce sendiri.
+            bot = MintBot(
+                entry_cfg, self._rpc_for(entry_cfg), private_key,
+                log=lambda m: safe_log("[wallet %d %s] %s"
+                                       % (index + 1, wallet, m)),
+                now=self.now, sleep=self.sleep,
+                fetcher=self.fetcher, poster=self.poster,
+                label=plan["label"])
             try:
                 result = bot.run(dry_run=self.dry_run)
             except Exception as err:
-                result = {"status": "error", "wallet": bot.sender,
+                unknown = getattr(err, "kind", "") == "unknown" or \
+                    "cek manual" in str(err) or \
+                    "receipt tidak muncul" in str(err) or \
+                    "broadcast gagal" in str(err)
+                result = {"status": "unknown" if unknown else "error",
+                          "wallet": bot.sender,
                           "label": plan["label"], "error": str(err)}
-                notify_result(self.cfg, result, log=self.log,
+                notify_result(self.cfg, result, log=safe_log,
                               poster=self.poster)
+            result = dict(result)
+            result.setdefault("wallet", wallet)
+            result["wallet_index"] = index + 1
+            result["wallet_count"] = len(self.private_keys)
+            return result
+
+        # Maks 10 wallet mint barengan paralel; satu gagal/unknown
+        # tidak menghentikan wallet lain ronde ini.
+        with ThreadPoolExecutor(
+                max_workers=min(MAX_WALLETS, len(pending_keys))) as pool:
+            results = list(pool.map(one, enumerate(pending_keys)))
+        for result in results:
             if result.get("status") in ("success", "dry-run"):
-                done_wallets.add(bot.sender)
-            results.append(result)
+                done_wallets.add(result["wallet"])
+            elif result.get("status") == "unknown":
+                unknown_wallets.add(result["wallet"])
         event["auto_mint"] = results
         event["auto_mint_attempt"] = self.attempts[key]
         if len(done_wallets) >= len(self.private_keys):
             self.minted.add(key)
             event["auto_mint_status"] = "selesai"
+            return
+        if len(done_wallets) + len(unknown_wallets) \
+                >= len(self.private_keys):
+            event["auto_mint_status"] = (
+                "sebagian unknown, tidak dicoba ulang otomatis "
+                "(%d/%d wallet berhasil, %d unknown cek manual)"
+                % (len(done_wallets), len(self.private_keys),
+                   len(unknown_wallets)))
             return
         # Gagal sebagian/semua: TIDAK ditandai selesai. Retry ronde
         # berikutnya hanya untuk wallet yang belum berhasil, sampai
