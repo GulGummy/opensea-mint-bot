@@ -1,5 +1,38 @@
 # Changelog
 
+## 1.4.2 — 2027-01-01
+
+- Perbaikan prioritas audit GPT v1.4.1:
+  - DNS pinning SELURUH RPC signer WalletConnect: provider ethers
+    sekarang memakai `signer/pinned-rpc.js` (FetchRequest
+    getUrlFunc khusus) -- hostname di-resolve+divalidasi sekali,
+    socket konek ke IP publik tervalidasi, TLS verifikasi hostname
+    asli, redirect tidak diikuti, pin di-cache 2 menit. Berlaku
+    chain check, code, simulasi, gas/fee, conduit proof,
+    broadcast, dan receipt polling. Gagal pinning = request
+    ditolak (operator manual), TIDAK fallback diam-diam ke
+    hostname biasa. Proxy env ditolak signer (proxy mengalahkan
+    pinning); dependency `global-agent` dibuang dari lockfile.
+  - ECDSA native constant-time: coincurve (libsecp256k1) dipin
+    persis di `requirements.txt` (coincurve==21.0.0) dan jadi
+    jalur bawaan sign/address/verify, vektor RFC 6979 sama.
+    Bot TIDAK lagi zero-dependency: install satu paket itu
+    (`pip install -r requirements.txt`). Tanpa coincurve,
+    sign/address menolak jalan kecuali opt-in eksplisit
+    `FCFS_ALLOW_VARIABLE_TIME_ECDSA=1` dengan peringatan keras
+    (fallback Python murni tidak constant-time, burner kecil saja).
+  - Secret scanner independen: `.gitleaks.toml` +
+    `scan-secrets-independent.sh` (Gitleaks riwayat + working
+    tree, redacted; TruffleHog alternatif). Fail closed: scanner
+    tidak terpasang = exit 2, bukan bersih. Lapisan tambahan di
+    atas `scan-leak.sh`, bukan pengganti.
+  - GitHub Actions `.github/workflows/ci.yml`: tes Python,
+    syntax+tes signer, `npm audit`, scan-leak, gitleaks terpin.
+    Push file workflow butuh token ber-scope `workflow` atau UI
+    web pemilik; token tanpa scope itu ditolak GitHub.
+- Kompatibilitas: perlu `pip install -r requirements.txt` sekali;
+  signer menolak jalan bila http_proxy/https_proxy terpasang.
+
 ## 1.4.1 — 2027-01-01
 
 - Perbaikan 5 temuan sisa audit GPT v1.4.0:

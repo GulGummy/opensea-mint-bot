@@ -8,8 +8,7 @@
   },
   "dependencies": {
     "@walletconnect/sign-client": "2.26.2",
-    "ethers": "6.18.0",
-    "global-agent": "3.0.0"
+    "ethers": "6.18.0"
   },
   "scripts": {
     "test": "node --test test/security.test.js",

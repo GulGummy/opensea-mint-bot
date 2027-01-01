@@ -4,9 +4,16 @@
 # FCFS Mint Bot (EVM)
 
 A first-come-first-served mint bot for EVM chains, including an
-**OpenSea SeaDrop** mode for public drops. The Python part is pure
-standard library (Python 3.9+); an optional WalletConnect signer lives
-in `signer/`.
+**OpenSea SeaDrop** mode for public drops. Python 3.10+ with one
+pinned native dependency (coincurve/libsecp256k1, see
+`requirements.txt`); an optional WalletConnect signer lives in
+`signer/`.
+
+Install the Python dependency once before running:
+
+```bash
+pip install -r requirements.txt
+```
 
 How it works: read config → simulate first (`eth_call`) → pre-sign
 before open time → broadcast exactly at open → watch the receipt →
@@ -220,20 +227,29 @@ refusal, dry-run/revert/speed-up flows, SeaDrop allowlist detection,
 automatic fees with caps, multi-wallet, watcher, webhook, probe, and
 audit regressions (fail-closed leak scan, strict ABI, scheduled
 nonce, explicit deployment choice). Signer: `cd signer && npm test`.
-There is no GitHub Actions CI in this repo yet: a workflow file
-cannot be pushed with a token that lacks the `workflow` scope, so
-tests run locally (Python unit tests, signer syntax check + tests,
-`npm audit`, leak scan) until the owner adds a workflow with a
-workflow-scoped token. Locally tested runtimes: Python 3.12, Node 24.
+GitHub Actions CI lives in `.github/workflows/ci.yml` (Python
+tests, signer syntax check + tests, `npm audit`, leak scan, pinned
+gitleaks) — but a workflow file can only be pushed with a
+`workflow`-scoped token or via the owner's web UI; GitHub rejects
+tokens without that scope. Locally tested runtimes: Python 3.12,
+Node 24.
 
 Security notes: signer approvals require exact calldata (`dataPrefix`
 approvals are refused); the signer key file must be a regular,
 owner-owned file with mode exactly `600` (symlinks/loose modes fail
-closed, including on non-POSIX platforms). The pure-Python secp256k1
-signer is **not constant-time** (local timing risk; see
-`fcfs_mint/secp256k1.py`) — use a small-balance burner on a trusted
-machine, or the WalletConnect signer (ethers/native) for larger
-values. Multi-deployment collections are never picked silently:
+closed, including on non-POSIX platforms). ECDSA uses pinned
+coincurve (native libsecp256k1, constant-time) from
+`requirements.txt`; without it, signing/address derivation refuses
+to run unless `FCFS_ALLOW_VARIABLE_TIME_ECDSA=1` explicitly opts
+into the variable-time pure-Python fallback (loud warning, small
+burner only). All WalletConnect signer RPC goes through the
+DNS-pinned transport (`signer/pinned-rpc.js`); pinning failure
+rejects the request (manual fallback), never silently falls back
+to plain hostname connections, and the signer refuses to run with
+`http_proxy`/`https_proxy` set. `./scan-secrets-independent.sh`
+runs an independent scanner (Gitleaks history + working tree,
+redacted; TruffleHog alternative) on top of `scan-leak.sh` and
+fails closed (exit 2) when no scanner is installed. Multi-deployment collections are never picked silently:
 choose explicitly with `--chain`/`--contract`. The fake-IP range
 `198.18.0.0/15` is rejected by default; only a trusted own fake-IP
 network may set `FCFS_ALLOW_FAKE_IP_DNS=1`. HTTP connections are

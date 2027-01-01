@@ -1,0 +1,22 @@
+# Gitleaks: lapisan scanner independen di atas scan-leak.sh
+# (pola sendiri). Aturan bawaan Gitleaks dipakai penuh; allowlist
+# hanya untuk vektor tes publik yang memang bukan secret.
+title = "opensea-mint-bot gitleaks"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Vektor tes publik + lockfile dependency"
+paths = [
+  '''signer/package-lock\.json''',
+]
+regexes = [
+  # Kunci tes publik berulang (0x1111..., 0x2222...) di tes.
+  '''0x(11|22|33|aa|bb|cc|dd|ee|ff){32}''',
+  # Konstanta kurva secp256k1 (parameter publik, bukan key).
+  '''FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEFFFFFC2F''',
+  '''FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141''',
+  '''79BE667EF9DCBBAC55A06295CE870B07029BFCDB2DCE28D959F2815B16F81798''',
+  '''483ADA7726A3C4655DA4FBFC0E1108A8FD17B448A68554199C47D08FFB10D4B8''',
+]

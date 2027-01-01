@@ -1,0 +1,4 @@
+# Satu-satunya dependency Python: binding native libsecp256k1
+# (constant-time) untuk ECDSA. Pin persis; update hanya sesudah
+# meninjau changelog + menjalankan tes vektor.
+coincurve==21.0.0

@@ -4,8 +4,15 @@
 # Bot Mint FCFS EVM
 
 Bot mint *first-come-first-served* untuk jaringan EVM, termasuk mode
-**OpenSea SeaDrop** untuk drop publik. Bagian Python murni standard
-library (Python 3.9+); signer WalletConnect opsional ada di `signer/`.
+**OpenSea SeaDrop** untuk drop publik. Python 3.10+ dengan satu
+dependency native terpin (coincurve/libsecp256k1, lihat
+`requirements.txt`); signer WalletConnect opsional ada di `signer/`.
+
+Install dependency Python (sekali, sebelum jalan):
+
+```bash
+pip install -r requirements.txt
+```
 
 Cara kerjanya: baca config → simulasi transaksi dulu (`eth_call`) →
 tanda tangani transaksi sebelum jam buka → broadcast tepat jam buka →
@@ -99,10 +106,23 @@ menambah/mengubah dependency tanpa meninjau perubahan lockfile-nya.
   ditolak. File key signer wajib file asli milik user ini izin
   persis `600` (symlink/longgar ditolak, fail closed di platform
   non-POSIX).
-- Kriptografi Python bot ini murni stdlib dan **tidak constant-time**
-  (risiko timing lokal; lihat `fcfs_mint/secp256k1.py`). Wallet burner
-  saldo kecil + mesin tepercaya adalah mitigasinya; untuk nilai
-  lebih besar pakai signer WalletConnect (ethers/native).
+- ECDSA memakai coincurve (libsecp256k1 native, constant-time)
+  terpin di `requirements.txt`. Tanpa coincurve, sign/address
+  **menolak jalan** kecuali opt-in eksplisit
+  `FCFS_ALLOW_VARIABLE_TIME_ECDSA=1` (fallback Python murni tidak
+  constant-time, peringatan keras, hanya burner saldo kecil).
+  Wallet burner saldo kecil + mesin tepercaya tetap wajib.
+- Seluruh RPC signer WalletConnect lewat transport DNS-pinned
+  (`signer/pinned-rpc.js`): resolve+validasi sekali, konek ke IP
+  publik tervalidasi, TLS verifikasi hostname asli. Gagal pinning
+  = request ditolak/manual, tidak fallback hostname biasa. Signer
+  menolak jalan bila `http_proxy`/`https_proxy` terpasang (proxy
+  mengalahkan pinning).
+- `./scan-secrets-independent.sh` adalah scanner independen
+  (Gitleaks riwayat + working tree, redacted; TruffleHog
+  alternatif) di atas `scan-leak.sh`. Fail closed: scanner belum
+  terpasang = exit 2, bukan bersih. Install Gitleaks >= 8.19 dari
+  rilis resmi GitHub-nya (verifikasi checksum) atau TruffleHog.
 - `./scan-leak.sh` fail closed: exit 0 hanya bila working tree
   (tracked + untracked), file rahasia yang di-ignore (.env dan
   kawan-kawan), DAN riwayat git benar-benar ter-scan bersih; bukan
@@ -409,12 +429,12 @@ penolakan calldata berbahaya, dry-run, revert, speed-up pending, alur
 SeaDrop termasuk deteksi allowlist, gas otomatis + cap, multi-wallet,
 watcher, webhook, probe read-only, dan regresi audit (scan-leak
 fail-closed, ABI ketat, nonce terjadwal, deployment eksplisit).
-Signer: `cd signer && npm test` (tes keamanan file/gate/conduit).
-Belum ada CI GitHub Actions di repo ini: file workflow tidak bisa
-di-push dengan token tanpa scope `workflow`, jadi tes dijalankan
-lokal (unit test Python, syntax check + tes signer, `npm audit`,
-scan-leak) sampai pemilik menambahkan workflow dengan token
-ber-scope workflow. Runtime teruji lokal: Python 3.12, Node 24.
+Signer: `cd signer && npm test` (tes keamanan file/gate/conduit/
+pinned-RPC). CI GitHub Actions ada di `.github/workflows/ci.yml`
+(tes Python, syntax+tes signer, `npm audit`, scan-leak, gitleaks
+terpin) — tapi file workflow hanya bisa di-push dengan token
+ber-scope `workflow` atau lewat UI web pemilik; token tanpa scope
+itu ditolak GitHub. Runtime teruji lokal: Python 3.12, Node 24.
 
 ## Batasan
 
