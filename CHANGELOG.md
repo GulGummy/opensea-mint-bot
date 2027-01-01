@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.7.5 — 2027-01-01
+
+- Radar default **lapor saja, auto-mint mati**: config contoh
+  `auto_mint: false`, kandidat lolos filter hanya dilaporkan
+  (status `report-only`, tanpa private key/RPC mint/broadcast),
+  template systemd bawaan tanpa `--broadcast --yes`. Auto-mint
+  hanya nyala manual eksplisit owner: `auto_mint: true` di config
+  DAN `--broadcast --yes` di CLI sekaligus. Panduan setup
+  README ID/EN mewajibkan agen tanya owner mode Radar sebelum
+  menyalakan auto-mint. Tes default report-only tidak broadcast.
+
 ## 1.7.4 — 2027-01-01
 
 - Radar/jalur proxy VM CONNECT tahan respons terpotong:

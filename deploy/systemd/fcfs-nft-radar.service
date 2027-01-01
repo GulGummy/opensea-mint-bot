@@ -19,10 +19,11 @@ WorkingDirectory=%h/opensea-mint-bot
 # di config radar, bukan env.
 Environment=PYTHONDONTWRITEBYTECODE=1
 EnvironmentFile=%h/.config/fcfs-nft-radar/env
-# Auto-mint hanya jalan bila config.radar.json auto_mint=true DAN
-# flag --broadcast --yes ini ada. Hapus kedua flag untuk mode
-# laporan/dry-run saja.
-ExecStart=/usr/bin/python3 -m fcfs_mint.radar --config %h/.config/fcfs-nft-radar/config.radar.json --broadcast --yes
+# DEFAULT: lapor saja, auto-mint MATI. ExecStart bawaan sengaja
+# tanpa --broadcast --yes. Nyalakan auto-mint hanya manual
+# eksplisit atas izin owner: set config.radar.json
+# auto_mint=true DAN tambahkan --broadcast --yes di ExecStart.
+ExecStart=/usr/bin/python3 -m fcfs_mint.radar --config %h/.config/fcfs-nft-radar/config.radar.json
 Restart=on-failure
 RestartSec=30
 TimeoutStopSec=30

@@ -170,6 +170,10 @@ auto-mint/auto-policy dinyalakan:
    mengisi wallet tambahan diam-diam. Cap total, budget harian,
    dan slot berlaku **per wallet**, jadi 10 wallet berarti total
    paparan bisa 10x cap per wallet — sebutkan itu saat konfirmasi.
+6. **Radar mode apa?** Default Radar adalah **lapor saja,
+   auto-mint mati**. Tanya pemilik eksplisit: tetap lapor saja,
+   atau nyalakan auto-mint manual? Jangan menyalakan auto-mint
+   Radar tanpa jawaban eksplisit pemilik.
 
 Aturannya keras:
 
@@ -178,7 +182,9 @@ Aturannya keras:
   menyalinnya sebagai cap sungguhan.
 - **Auto-policy, `watch_auto_mint`, dan Radar `auto_mint` tetap
   mati** sampai pemilik menjawab pertanyaan itu dan policy-nya
-  ditulis eksplisit dari jawaban tersebut.
+  ditulis eksplisit dari jawaban tersebut. Radar default
+  **lapor saja**; auto-mint hanya nyala manual eksplisit owner
+  (`auto_mint: true` + `--broadcast --yes`).
 - Ulangi ringkasannya (cap total, jumlah, chain target, batas fee
   awal + fleksibel, jumlah wallet bot/watcher dari maks 10;
   Radar 1 wallet) dan minta
@@ -193,7 +199,8 @@ Chain fleksibel ikut link/API target atau chain tertentu saja?
 Batas fee awal berapa dan boleh naik fleksibel 100% (maks 2x)
 selama total tetap di dalam cap? Untuk bot link/watcher berapa
 wallet dipakai mint barengan (maks 10 wallet)? Radar cukup
-1 wallet."
+1 wallet, mode lapor saja (default) atau auto-mint dinyalakan
+manual eksplisit?"
 
 ## Tutor singkat
 
@@ -491,8 +498,14 @@ total mint+gas bot. `initial_max_fee_usd` adalah batas fee awal
 (contoh $0,10) dan `fee_flex_percent: 100` mengizinkannya naik maks
 2x jadi $0,20 supaya gwei lebih besar, hanya bila mint+fee tetap
 di dalam cap total $3; sisa ruang cap yang lebih kecil memotong
-fee efektif. Auto-mint mati secara bawaan: mint sungguhan butuh
-`auto_mint: true` di config DAN `--broadcast --yes` di CLI sekaligus.
+fee efektif. **Default Radar: lapor saja, auto-mint mati** (`auto_mint: false`
+di config contoh). Kandidat yang lolos filter hanya dilaporkan,
+tidak broadcast dan tidak butuh private key. Agen wajib tanya
+pemilik sebelum menyalakan auto-mint. Mint sungguhan hanya bila
+pemilik menyalakan manual eksplisit: `auto_mint: true` di config
+DAN `--broadcast --yes` di CLI sekaligus; salah satu saja tidak
+cukup. Template systemd bawaan juga lapor saja (tanpa flag
+broadcast).
 
 ### Jaringan VM/proxy: fake-IP + proxy env (deteksi otomatis)
 
@@ -548,9 +561,11 @@ proxy dari sumber tak dikenal, dan jangan nyalakan
 egress-nya wajib lewat proxy.
 
 ```bash
-# satu ronde laporan/dry-run
-python3 -m fcfs_mint.radar --config <config-radar.json> --once --dry-run --verbose
-# jalan terus dengan auto-mint di bawah cap
+# default: lapor saja, auto-mint mati (satu ronde / jalan terus)
+python3 -m fcfs_mint.radar --config <config-radar.json> --once --verbose
+python3 -m fcfs_mint.radar --config <config-radar.json>
+# HANYA sesudah owner eksplisit menyalakan auto-mint
+# (config auto_mint: true) di bawah cap:
 python3 -m fcfs_mint.radar --config <config-radar.json> --broadcast --yes
 ```
 

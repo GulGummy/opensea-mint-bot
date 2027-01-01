@@ -203,6 +203,47 @@ class RadarFlow(unittest.TestCase):
         out = self.run_radar(self.make())
         self.assertEqual(out["results"][0]["status"], "success")
 
+    def test_default_report_only_never_broadcasts(self):
+        # Default: auto_mint mati -> kandidat hanya dilaporkan,
+        # walau broadcast flag terlanjur True di konstruktor.
+        cfg = radar_cfg(self.state_file, auto_mint=False)
+        out = self.run_radar(self.make(broadcast=True, cfg=cfg))
+        self.assertEqual(out["results"][0]["status"], "report-only")
+        self.assertEqual(self.rpc.sent, [])
+        self.assertTrue(any("report-only" in line
+                            for line in self.logs))
+        # Ronde berikutnya tidak spam laporan yang sama.
+        out = self.run_radar(self.make(broadcast=True, cfg=cfg))
+        self.assertEqual(out["results"][0]["status"],
+                         "skipped-report-only-reported")
+        self.assertEqual(self.rpc.sent, [])
+
+    def test_auto_mint_true_without_broadcast_report_only(self):
+        # Satu gerbang saja tidak cukup: auto_mint=true tanpa
+        # --broadcast tetap lapor saja, tidak broadcast.
+        out = self.run_radar(self.make(broadcast=False))
+        self.assertEqual(out["results"][0]["status"], "report-only")
+        self.assertEqual(self.rpc.sent, [])
+
+    def test_main_default_config_report_only_no_key_no_broadcast(self):
+        # CLI tanpa flag apa pun + config default auto_mint=false:
+        # jalan lapor saja, tidak butuh key, tidak broadcast.
+        cfg_path = os.path.join(self.tmp.name, "radar.json")
+        with open(cfg_path, "w") as fh:
+            json.dump({
+                "chains": ["ethereum"], "auto_mint": False,
+                "key_file": os.path.join(self.tmp.name, "tidak-ada.key"),
+                "state_file": self.state_file,
+                "native_usd_prices": {"ethereum": "3000"},
+                "poll_interval_seconds": 5, "api_delay_seconds": 0,
+            }, fh)
+        rc = radar_mod.main(
+            ["--config", cfg_path, "--once", "--verbose"],
+            api=self.api, rpc_factory=lambda chain: self.rpc,
+            now=lambda: self.now[0], sleep=lambda s: None)
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.rpc.sent, [])
+
     def test_dry_run_never_broadcasts(self):
         out = self.run_radar(self.make(broadcast=False, dry_run=True))
         self.assertEqual(out["results"][0]["status"], "dry-run")
@@ -468,6 +509,7 @@ class RadarConfigTests(unittest.TestCase):
             root, "config.radar.example.json"))
         self.assertEqual(str(cfg.cap_usd), "3")
         self.assertFalse(cfg.auto_mint)
+        self.assertFalse(RadarConfig().auto_mint)
         self.assertEqual(cfg.native_usd_prices, {})
 
     def test_env_names_locked(self):
@@ -487,6 +529,23 @@ class RadarConfigTests(unittest.TestCase):
         self.assertIn("Restart=on-failure", text)
         self.assertIn("fcfs_mint.radar", text)
         self.assertNotIn("systemctl", text)
+        # Template bawaan lapor saja: ExecStart tanpa flag broadcast.
+        exec_lines = [ln for ln in text.splitlines()
+                      if ln.startswith("ExecStart=")]
+        self.assertEqual(len(exec_lines), 1)
+        self.assertNotIn("--broadcast", exec_lines[0])
+        self.assertNotIn("--yes", exec_lines[0])
+        self.assertIn("lapor saja", text)
+        # Panduan ID/EN: default report-only + agen tanya owner.
+        for name, phrases in (
+                ("README.md", ("lapor saja, auto-mint mati",
+                               "Tanya pemilik eksplisit")),
+                ("README.en.md", ("report-only, auto-mint off",
+                                  "Ask the owner explicitly"))):
+            with open(os.path.join(root, name)) as fh:
+                guide = fh.read()
+            for phrase in phrases:
+                self.assertIn(phrase, guide, (name, phrase))
         with open(os.path.join(
                 root, "deploy", "systemd", "env.example")) as fh:
             env_text = fh.read()

@@ -42,6 +42,8 @@ gerbang sebelum satu transaksi pun dibuat:
 
 Auto-mint mati secara bawaan. Mint sungguhan butuh config
 ``auto_mint: true`` DAN flag CLI ``--broadcast --yes`` sekaligus.
+Default-nya lapor saja: auto-mint mati sampai owner menyalakan
+manual eksplisit dengan kedua gerbang itu.
 Tanpa itu radar hanya melaporkan kandidat/hasil dry-run. Key tidak
 pernah dicetak; webhook/log hasil hanya berisi ringkasan publik.
 """
@@ -1306,6 +1308,29 @@ class NftRadar:
 
         Init alamat/rpc/MintBot gagal jadi status error teredaksi,
         bukan menjatuhkan Radar."""
+        if not self.dry_run and (not self.cfg.auto_mint
+                                 or not self.broadcast):
+            # Default Radar: lapor saja. Auto-mint mati sampai owner
+            # menyalakan manual eksplisit (config auto_mint=true DAN
+            # CLI --broadcast --yes). Mode ini tidak butuh private
+            # key, tidak menyiapkan tx, dan tidak broadcast.
+            with self._state_lock:
+                record = self.state.data["drops"].setdefault(
+                    plan["key"], {})
+                fingerprint = "%s:%s" % (plan["start_time"],
+                                         plan["price_wei"])
+                if record.get("report_only_fingerprint") == fingerprint:
+                    return [self._wallet_result(
+                        plan, "skipped-report-only-reported")]
+                record["report_only_fingerprint"] = fingerprint
+                record.setdefault("slug", plan["slug"])
+                record.setdefault("chain", plan["chain"])
+                record.setdefault("contract", plan["contract"])
+                result = self._wallet_result(
+                    plan, "report-only", quantity=self.cfg.quantity)
+                self._report_result(result)
+                self.state.save()
+            return [result]
         if not self.private_key:
             raise RadarError("private key wallet Radar tidak tersedia")
         try:
@@ -1571,7 +1596,7 @@ def main(argv=None, api=None, rpc_factory=None, now=time.time,
                 or load_api_key(cfg.api_key_file)
             api = RadarApi(api_key)
         private_key = None
-        if cfg.auto_mint or args.dry_run:
+        if (cfg.auto_mint and args.broadcast) or args.dry_run:
             try:
                 # Radar cukup satu wallet burner dari key_file.
                 private_key = load_private_key(cfg.key_file)
@@ -1597,7 +1622,8 @@ def main(argv=None, api=None, rpc_factory=None, now=time.time,
              if cfg.initial_fee_usd is not None else "separuh sisa cap",
              cfg.fee_flex_percent, cfg.max_mints_per_day,
              cfg.daily_cap_usd,
-             "NYALA" if args.broadcast and not args.dry_run else "mati",
+             "NYALA" if cfg.auto_mint and args.broadcast
+             and not args.dry_run else "mati (lapor saja)",
              radar.wallet_summary()))
     if real_api:
         # Probe DNS saja (tidak konek, nilai proxy tidak dicetak):

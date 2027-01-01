@@ -132,6 +132,10 @@ auto-mint/auto-policy:
    silently. The total cap, daily budget, and slots apply **per
    wallet**, so 10 wallets means up to 10x the per-wallet exposure
    — say so when confirming.
+6. **Which Radar mode?** Radar defaults to **report-only,
+   auto-mint off**. Ask the owner explicitly: stay report-only,
+   or manually enable auto-mint? Never enable Radar auto-mint
+   without the owner's explicit answer.
 
 Hard rules:
 
@@ -140,7 +144,10 @@ Hard rules:
   Do not copy them as a real cap.
 - **Auto-policy, `watch_auto_mint`, and Radar `auto_mint` stay
   off** until the owner answers those questions and the policy is
-  written explicitly from those answers.
+  written explicitly from those answers. Radar defaults to
+  **report-only**; auto-mint only turns on manually and
+  explicitly by the owner (`auto_mint: true` +
+  `--broadcast --yes`).
 - Repeat the summary back (total cap, quantity, target chain,
   initial fee limit + flex, bot/watcher wallet count out of max
   10 wallets; Radar 1 wallet) and get the
@@ -155,7 +162,8 @@ chain following the mint link/API, or specific chains only? What
 initial fee limit, and may it flex 100% (at most 2x) while the
 total stays inside the cap? For the target-link bot/watcher, how
 many wallets mint together (max 10 wallets)? Radar uses
-1 wallet."
+1 wallet, report-only mode (default) or auto-mint manually and
+explicitly enabled?"
 
 ## Quick start
 
@@ -282,9 +290,14 @@ cap + total mint+gas cap. `initial_max_fee_usd` is the initial fee
 limit (example $0.10) and `fee_flex_percent: 100` lets it rise to
 at most 2x ($0.20) for larger gwei, only while mint+fee stays
 inside the $3 total cap; smaller remaining cap room cuts the
-effective fee. Auto-mint is off by default: real minting needs
+effective fee. **Radar default: report-only, auto-mint off** (`auto_mint: false`
+in the example config). Candidates that pass the filters are only
+reported, never broadcast, and need no private key. An agent must
+ask the owner before enabling auto-mint. Real minting only happens
+when the owner manually and explicitly enables it:
 `auto_mint: true` in config AND `--broadcast --yes` on the CLI
-together.
+together; either one alone is not enough. The bundled systemd
+template is also report-only (no broadcast flags).
 
 ### VM/proxy networks: fake-IP + proxy env (auto-detected)
 
@@ -340,7 +353,11 @@ from an unknown source, and never set `FCFS_ALLOW_FAKE_IP_DNS=1`
 as a substitute for the proxy on a VM whose egress requires it.
 
 ```bash
-python3 -m fcfs_mint.radar --config <radar-config.json> --once --dry-run --verbose
+# default: report-only, auto-mint off (one round / continuous)
+python3 -m fcfs_mint.radar --config <radar-config.json> --once --verbose
+python3 -m fcfs_mint.radar --config <radar-config.json>
+# ONLY after the owner explicitly enables auto-mint
+# (config auto_mint: true) under the cap:
 python3 -m fcfs_mint.radar --config <radar-config.json> --broadcast --yes
 ```
 
