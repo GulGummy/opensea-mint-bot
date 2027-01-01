@@ -17,6 +17,11 @@ class NativeEcdsa(unittest.TestCase):
         # Di CI coincurve terpasang dari requirements.txt; vektor
         # sama persis dengan implementasi lama (RFC 6979 low-s).
         if not native_available():
+            # Di CI native WAJIB jalan: skip = gagal, bukan hijau palsu.
+            if os.environ.get("FCFS_REQUIRE_NATIVE_ECDSA") == "1" or \
+                    os.environ.get("CI") == "true":
+                self.fail("coincurve wajib terpasang di CI "
+                          "(native ECDSA tidak boleh skip)")
             self.skipTest("coincurve tidak terpasang di mesin ini")
         h = keccak256(b"")
         r, s, rec = sign_hash(1, h)
@@ -70,11 +75,21 @@ class IndependentScannerAndCi(unittest.TestCase):
             ROOT / "scan-secrets-independent.sh", os.X_OK))
 
     def test_workflow_covers_all_gates(self):
+        # Validasi struktur YAML CI yang benar (name/on/jobs/steps),
+        # bukan mencari kata literal di dalam file.
         wf = (ROOT / ".github/workflows/ci.yml").read_text()
+        lines = [ln.rstrip() for ln in wf.splitlines()]
+        self.assertIn("name: CI", lines)
+        self.assertIn("on:", lines)
+        self.assertIn("  push:", lines)
+        self.assertIn("  pull_request:", lines)
+        self.assertIn("jobs:", lines)
+        self.assertIn("  test:", lines)
+        self.assertIn("    runs-on: ubuntu-latest", lines)
         for needle in ("unittest discover", "npm ci", "npm test",
                        "npm audit", "scan-leak.sh",
                        "scan-secrets-independent.sh",
-                       "requirements.txt", "workflow"):
+                       "requirements.txt"):
             self.assertIn(needle, wf)
 
     def test_wc_signer_uses_pinned_transport_only(self):

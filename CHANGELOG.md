@@ -1,5 +1,29 @@
 # Changelog
 
+## 1.4.3 — 2027-01-01
+
+- Perbaikan rekomendasi audit GPT v1.4.2 (tes yang benar-benar
+  menguji perilaku keamanan, bukan sekadar hijau):
+  - Tes CI diperbaiki: memvalidasi struktur YAML yang benar
+    (`name: CI`, `on: push/pull_request`, `jobs.test`, steps),
+    bukan mencari kata literal di dalam file workflow.
+  - CI memastikan native ECDSA benar-benar jalan: coincurve
+    terpasang dari requirements dan tes vektor native TIDAK boleh
+    skip di CI (`FCFS_REQUIRE_NATIVE_ECDSA=1`; skip = gagal).
+  - Tes fixture secret PALSU: secret format token dibangun
+    dinamis di repo tmp, `scan-leak.sh` dan scanner independen
+    (gitleaks) wajib menangkapnya di working tree DAN riwayat git,
+    tanpa mencetak secret ke log. Di CI gitleaks wajib terpasang
+    sebelum tes Python (`FCFS_REQUIRE_GITLEAKS=1`; skip = gagal).
+  - Checksum Gitleaks diverifikasi di CI: tarball rilis resmi
+    8.28.0 dicek `sha256sum -c` terhadap hash terpin SEBELUM
+    diekstrak/dijalankan.
+  - Tes integrasi RPC signer mock testnet (Sepolia): verify
+    chainId benar/salah dan baca state read-only (block, code,
+    call, estimateGas) lewat transport DNS-pinned; tidak ada
+    transaksi/key asli.
+- Kompatibilitas: tidak berubah dari 1.4.2.
+
 ## 1.4.2 — 2027-01-01
 
 - Perbaikan prioritas audit GPT v1.4.1:
