@@ -208,12 +208,17 @@ def resolve_public_url(url: str, kind: str = "rpc",
         # eksplisit set FCFS_ALLOW_FAKE_IP_DNS=1 (jaringan fake-IP
         # sendiri yang dipercaya). Range non-global lain selalu tolak.
         fake_ip_ok = os.environ.get("FCFS_ALLOW_FAKE_IP_DNS") == "1"
-        if not ip.is_global and not (
-                fake_ip_ok
-                and ip in ipaddress.ip_network("198.18.0.0/15")):
+        in_fake_ip = ip in ipaddress.ip_network("198.18.0.0/15")
+        if not ip.is_global and not (fake_ip_ok and in_fake_ip):
+            hint = ""
+            if in_fake_ip and not fake_ip_ok:
+                hint = ("; ini range fake-IP 198.18.0.0/15, hanya "
+                        "bila jaringan fake-IP sendiri yang dipercaya "
+                        "set FCFS_ALLOW_FAKE_IP_DNS=1")
             raise SafetyError(
                 "host %s (%s) resolve ke IP non-publik %s; ditolak "
-                "(anti DNS rebinding ke internal)" % (host, kind, ip))
+                "(anti DNS rebinding ke internal)%s"
+                % (host, kind, ip, hint))
         if ip_text not in ips:
             ips.append(ip_text)
     if not ips:

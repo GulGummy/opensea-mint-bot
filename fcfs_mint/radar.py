@@ -280,7 +280,10 @@ class RadarApi:
                          "Accept": "application/json",
                          "User-Agent": "fcfs-mint-bot-radar/1.0"},
                 max_bytes=2 * 1024 * 1024)
-        except PinnedHttpError as err:
+        except (PinnedHttpError, SafetyError) as err:
+            # SafetyError = DNS ditolak anti-rebinding (mis. fake-IP
+            # tanpa opt-in); sampaikan sebagai RadarError rapi,
+            # bukan traceback, supaya dry-run jelas sebabnya.
             raise RadarError("OpenSea API tidak terjangkau: %s" % err) \
                 from err
         if status != 200:

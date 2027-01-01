@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.5.3 — 2027-01-01
+
+- NFT Radar dry-run di jaringan fake-IP: jalur API Radar disamakan
+  dengan mode hide. `api.opensea.io` yang resolve ke range
+  benchmarking `198.18.0.0/15` tetap ditolak secara bawaan; hanya
+  opt-in eksplisit `FCFS_ALLOW_FAKE_IP_DNS=1` untuk jaringan
+  fake-IP sendiri yang dipercaya yang meloloskannya, dengan pesan
+  error yang menyebut opt-in itu. IP privat/loopback/link-local/
+  metadata dan campuran fake-IP + privat tetap ditolak, koneksi
+  di-pin ke IP hasil resolusi, TLS tetap hostname asli.
+- Dokumentasi setup fake-IP Radar di README ID+EN, template env
+  systemd, dan komentar service. Tes regresi RadarApi fake-IP:
+  ditolak bawaan + hint, opt-in lolos dengan TLS hostname asli,
+  IP privat tetap ditolak walau opt-in.
+
 ## 1.5.2 — 2027-01-01
 
 - Panduan daftar OpenSea lengkap di README ID+EN (generik, tanpa

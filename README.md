@@ -407,6 +407,18 @@ contoh adalah **total harga mint + gas terburuk <= $3 per transaksi**
 Auto-mint mati secara bawaan: mint sungguhan butuh `auto_mint: true`
 di config DAN `--broadcast --yes` di CLI sekaligus.
 
+Jaringan fake-IP sendiri (proxy lokal yang me-resolve
+`api.opensea.io` ke range benchmarking `198.18.0.0/15`, mis.
+`198.18.244.112`) ditolak secara bawaan oleh anti-DNS-rebinding,
+sama seperti mode hide. Hanya bila jaringan fake-IP itu milikmu
+sendiri dan dipercaya, nyalakan opt-in eksplisit
+`FCFS_ALLOW_FAKE_IP_DNS=1` di shell atau file env systemd Radar.
+Opt-in itu hanya meloloskan range `198.18.0.0/15`; IP privat,
+loopback, link-local/metadata, dan campuran fake-IP + privat tetap
+ditolak, koneksi tetap di-pin ke IP hasil resolusi, dan TLS tetap
+diverifikasi terhadap hostname asli `api.opensea.io`. Jangan
+nyalakan opt-in ini di jaringan yang tidak kamu percaya.
+
 ```bash
 # satu ronde laporan/dry-run
 python3 -m fcfs_mint.radar --config <config-radar.json> --once --dry-run --verbose

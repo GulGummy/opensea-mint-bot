@@ -221,6 +221,18 @@ a `600` burner `key_file`, and daily limits. The example cap is
 Auto-mint is off by default: real minting needs `auto_mint: true` in
 config AND `--broadcast --yes` on the CLI together.
 
+A trusted own fake-IP network (a local proxy resolving
+`api.opensea.io` into the benchmarking range `198.18.0.0/15`, e.g.
+`198.18.244.112`) is rejected by default by the anti-DNS-rebinding
+check, same as hide mode. Only for your own trusted fake-IP network,
+set the explicit opt-in `FCFS_ALLOW_FAKE_IP_DNS=1` in the shell or
+the radar systemd env file. The opt-in only allows
+`198.18.0.0/15`; private, loopback, link-local/metadata, and mixed
+fake-IP + private answers stay rejected, the connection stays
+pinned to the resolved IP, and TLS stays verified against the
+original hostname `api.opensea.io`. Do not enable it on networks
+you do not trust.
+
 ```bash
 python3 -m fcfs_mint.radar --config <radar-config.json> --once --dry-run --verbose
 python3 -m fcfs_mint.radar --config <radar-config.json> --broadcast --yes

@@ -8,8 +8,11 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from fcfs_mint.abi import selector
-from fcfs_mint.radar import (NftRadar, RadarConfig, RadarError,
-                             RadarState, load_radar_config)
+from fcfs_mint import radar as radar_mod
+from fcfs_mint.pinned_http import pinned_request as real_pinned_request
+from fcfs_mint.radar import (NftRadar, RadarApi, RadarConfig,
+                             RadarError, RadarState,
+                             load_radar_config)
 from test_all import MockRpc, NFT, word
 
 NOW = 1_800_000_000
@@ -369,6 +372,80 @@ class RadarFlow(unittest.TestCase):
         self.assertNotIn("private", json.dumps(payload).lower())
 
 
+class RadarFakeIpDns(unittest.TestCase):
+    """Radar API sama seperti hide: fake-IP hanya opt-in eksplisit."""
+
+    def run_api(self, ips, opt_in):
+        seen = {"connect": [], "tls_host": []}
+
+        def resolver(host, port, proto=0):
+            return [(2, 1, 6, "", (ip, port)) for ip in ips]
+
+        class Sock:
+            def settimeout(self, timeout):
+                pass
+            def close(self):
+                pass
+            def makefile(self, mode, buffering=None):
+                import io
+                body = b'{"drops": []}'
+                return io.BytesIO(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: "
+                    b"application/json\r\nContent-Length: "
+                    + str(len(body)).encode() + b"\r\n\r\n" + body)
+            def sendall(self, data):
+                seen["request"] = data
+
+        def connector(ip, port, timeout):
+            seen["connect"].append((ip, port))
+            return Sock()
+
+        def tls_wrapper(sock, host):
+            seen["tls_host"].append(host)
+            return sock
+
+        def pinned(url, **kw):
+            return real_pinned_request(
+                url, resolver=resolver, connector=connector,
+                tls_wrapper=tls_wrapper, **kw)
+
+        old_env = os.environ.get("FCFS_ALLOW_FAKE_IP_DNS")
+        old_pinned = radar_mod.pinned_request
+        try:
+            if opt_in:
+                os.environ["FCFS_ALLOW_FAKE_IP_DNS"] = "1"
+            else:
+                os.environ.pop("FCFS_ALLOW_FAKE_IP_DNS", None)
+            radar_mod.pinned_request = pinned
+            return RadarApi("test-key").drops("featured", ["ink"], 1), seen
+        finally:
+            radar_mod.pinned_request = old_pinned
+            if old_env is None:
+                os.environ.pop("FCFS_ALLOW_FAKE_IP_DNS", None)
+            else:
+                os.environ["FCFS_ALLOW_FAKE_IP_DNS"] = old_env
+
+    def test_fake_ip_rejected_by_default_with_hint(self):
+        with self.assertRaises(RadarError) as ctx:
+            self.run_api(["198.18.244.112"], opt_in=False)
+        self.assertIn("FCFS_ALLOW_FAKE_IP_DNS=1", str(ctx.exception))
+
+    def test_fake_ip_opt_in_tls_original_hostname(self):
+        payload, seen = self.run_api(["198.18.244.112"], opt_in=True)
+        self.assertEqual(payload, {"drops": []})
+        self.assertEqual(seen["connect"], [("198.18.244.112", 443)])
+        # TLS/SNI tetap hostname asli, bukan IP fake.
+        self.assertEqual(seen["tls_host"], ["api.opensea.io"])
+        self.assertIn(b"Host: api.opensea.io", seen["request"])
+
+    def test_private_ip_still_rejected_with_opt_in(self):
+        for ips in (["10.0.0.5"], ["192.168.1.5"], ["127.0.0.1"],
+                    ["169.254.169.254"],
+                    ["198.18.244.112", "10.0.0.5"]):
+            with self.assertRaises(RadarError, msg=str(ips)):
+                self.run_api(ips, opt_in=True)
+
+
 class RadarConfigTests(unittest.TestCase):
     def test_example_config_cap_three_auto_off(self):
         root = os.path.join(os.path.dirname(__file__), "..")
@@ -395,6 +472,11 @@ class RadarConfigTests(unittest.TestCase):
         self.assertIn("Restart=on-failure", text)
         self.assertIn("fcfs_mint.radar", text)
         self.assertNotIn("systemctl", text)
+        with open(os.path.join(
+                root, "deploy", "systemd", "env.example")) as fh:
+            env_text = fh.read()
+        self.assertIn("# FCFS_ALLOW_FAKE_IP_DNS=1", env_text)
+        self.assertIn("198.18.0.0/15", env_text)
 
 
 if __name__ == "__main__":
