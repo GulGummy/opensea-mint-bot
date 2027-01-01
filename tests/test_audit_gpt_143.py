@@ -5,6 +5,7 @@ ini sendiri tidak memicu scanner repo. Secret palsu tidak pernah
 boleh tercetak di output scanner mana pun.
 """
 import hashlib
+import json
 import os
 import pathlib
 import shutil
@@ -54,6 +55,26 @@ class CiStructure(unittest.TestCase):
                        "npm audit", "scan-leak.sh",
                        "scan-secrets-independent.sh"):
             self.assertIn(needle, wf)
+
+
+class WsPatched(unittest.TestCase):
+    """GHSA-w7p6-25gg-jppr: ws 8.x < 8.23.2 / 7.x < 7.5.15 rentan."""
+
+    def test_all_ws_copies_patched_and_pinned(self):
+        pkg = json.loads((ROOT / "signer/package.json").read_text())
+        self.assertEqual(pkg["overrides"]["ethers"]["ws"], "8.23.4")
+        lock = json.loads(
+            (ROOT / "signer/package-lock.json").read_text())
+        copies = {k: v["version"] for k, v in lock["packages"].items()
+                  if k.endswith("node_modules/ws")}
+        self.assertTrue(copies)
+        for path, ver in copies.items():
+            nums = tuple(int(x) for x in ver.split("."))
+            floor = (8, 23, 4) if nums[0] == 8 else (7, 5, 16)
+            self.assertGreaterEqual(nums, floor, f"{path} ws {ver}")
+        # Audit CI tidak boleh dilonggarkan untuk menutupi temuan.
+        wf = (ROOT / ".github/workflows/ci.yml").read_text()
+        self.assertIn("npm audit --audit-level=high", wf)
 
 
 class SecretFixture(unittest.TestCase):
