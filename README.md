@@ -419,6 +419,18 @@ ditolak, koneksi tetap di-pin ke IP hasil resolusi, dan TLS tetap
 diverifikasi terhadap hostname asli `api.opensea.io`. Jangan
 nyalakan opt-in ini di jaringan yang tidak kamu percaya.
 
+Bila jaringanmu mewajibkan egress lewat proxy HTTP resmi mesin
+(env `https_proxy`/`HTTPS_PROXY`) dan DNS lokalnya fake-IP,
+koneksi direct ke IP fake-IP akan gagal TLS
+(`WRONG_VERSION_NUMBER`) karena IP itu bukan server tujuan.
+Jalur sahnya: nyalakan opt-in eksplisit `FCFS_ALLOW_PROXY=1`
+bersama proxy env itu. Bot membuka tunnel HTTP CONNECT ke proxy
+(proxy yang me-resolve hostname publik, `NO_PROXY` dihormati),
+lalu TLS end-to-end tetap diverifikasi terhadap hostname asli
+`api.opensea.io`, jadi proxy tidak bisa membaca API key.
+Tanpa opt-in ini proxy env diabaikan total; proxy gagal =
+berhenti, tidak fallback direct.
+
 ```bash
 # satu ronde laporan/dry-run
 python3 -m fcfs_mint.radar --config <config-radar.json> --once --dry-run --verbose

@@ -233,6 +233,19 @@ pinned to the resolved IP, and TLS stays verified against the
 original hostname `api.opensea.io`. Do not enable it on networks
 you do not trust.
 
+If your network requires egress through the machine's official
+HTTP proxy (env `https_proxy`/`HTTPS_PROXY`) and local DNS is
+fake-IP, connecting directly to the fake IP fails TLS
+(`WRONG_VERSION_NUMBER`) because that IP is not the destination
+server. The legitimate path: set the explicit opt-in
+`FCFS_ALLOW_PROXY=1` together with that proxy env. The bot opens
+an HTTP CONNECT tunnel to the proxy (the proxy resolves the
+public hostname, `NO_PROXY` is honored), then end-to-end TLS is
+still verified against the original hostname `api.opensea.io`,
+so the proxy cannot read the API key. Without this opt-in the
+proxy env is ignored entirely; a failing proxy stops the
+request, with no direct fallback.
+
 ```bash
 python3 -m fcfs_mint.radar --config <radar-config.json> --once --dry-run --verbose
 python3 -m fcfs_mint.radar --config <radar-config.json> --broadcast --yes

@@ -1,5 +1,25 @@
 # Changelog
 
+## 1.5.4 — 2027-01-01
+
+- Radar dry-run di jaringan fake-IP + egress proxy: koneksi direct
+  ke IP fake-IP `198.18.0.0/15` bukan server TLS tujuan
+  (`WRONG_VERSION_NUMBER`). Jalur sah baru: opt-in eksplisit
+  `FCFS_ALLOW_PROXY=1` membuka HTTPS lewat HTTP CONNECT ke proxy
+  env resmi mesin (`https_proxy`/`HTTPS_PROXY`/`ALL_PROXY`,
+  `NO_PROXY` dihormati); proxy me-resolve hostname publik, TLS
+  end-to-end tetap SNI + verifikasi sertifikat hostname asli +
+  ALPN http/1.1, API key hanya di dalam TLS. Tanpa opt-in proxy
+  env diabaikan dan anti-rebinding direct tidak berubah
+  (fake-IP tetap ditolak tanpa opt-in fake-IP tersendiri).
+  Proxy tidak valid/ditolak/gagal = fail closed, tidak fallback
+  direct; byte tak terduga sesudah CONNECT ditolak; target http
+  polos tidak pernah lewat proxy. RpcClient melewati DNS lokal
+  di mode proxy. Tes regresi CONNECT/NO_PROXY/fail-closed/RPC.
+  Live read-only: `api.opensea.io` via proxy membalas HTTP 401
+  tanpa API key (TLS tembus), direct fake-IP tetap
+  WRONG_VERSION_NUMBER.
+
 ## 1.5.3 — 2027-01-01
 
 - NFT Radar dry-run di jaringan fake-IP: jalur API Radar disamakan
