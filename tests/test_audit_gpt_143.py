@@ -48,13 +48,19 @@ class CiStructure(unittest.TestCase):
         # Native ECDSA + gitleaks wajib di CI: skip = gagal.
         self.assertIn('FCFS_REQUIRE_NATIVE_ECDSA: "1"', wf)
         self.assertIn('FCFS_REQUIRE_GITLEAKS: "1"', wf)
-        for needle in ("actions/checkout@v4", "fetch-depth: 0",
-                       "setup-python@v5", "setup-node@v4",
+        # Action resmi runtime Node24, terpin SHA + versi.
+        for needle in ("actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1",
+                       "fetch-depth: 0",
+                       "actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0",
+                       "actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0",
                        "pip install -r requirements.txt",
                        "unittest discover", "npm ci", "npm test",
                        "npm audit", "scan-leak.sh",
                        "scan-secrets-independent.sh"):
             self.assertIn(needle, wf)
+        for old in ("actions/checkout@v4", "actions/setup-python@v5",
+                    "actions/setup-node@v4"):
+            self.assertNotIn(old, wf)
 
 
 class WsPatched(unittest.TestCase):
