@@ -1,5 +1,42 @@
 # Changelog
 
+## 1.4.1 — 2027-01-01
+
+- Perbaikan 5 temuan sisa audit GPT v1.4.0:
+  - `scan-leak.sh` memeriksa juga file untracked dan file rahasia
+    yang di-ignore (`.env*`, `*.key`, `*secret*`, dst), tetap fail
+    closed; hanya nama file yang dicetak, isi secret tidak pernah
+    dicetak ke log.
+  - `signer/secure-file.js` menutup race direktori: rantai folder
+    induk wajib milik user ini/root dan tidak bisa ditulis user lain
+    (sticky /tmp boleh), folder dibuka `O_DIRECTORY|O_NOFOLLOW` dan
+    diverifikasi/dirapikan lewat descriptor (fstat/fchmod, bukan
+    chmod by path), identitas folder (dev+ino) dicek ulang sesudah
+    baca/tulis; tertukar = batal. Folder home tidak lagi ikut
+    di-chmod saat membaca key.
+  - Conduit auto-approval wajib bukti on-chain per chain:
+    `ConduitController.getConduit(standard key)` dibaca live di
+    chain yang sama, operator harus cocok alamat resmi,
+    `exists=true`, dan code ter-deploy di controller + conduit.
+    Tanpa bukti (RPC mati, conduit belum ter-deploy, chain salah)
+    jatuh ke approval manual. Conduit key non-nol di fulfill/listing
+    juga wajib terverifikasi on-chain, bukan cuma allowlist.
+    Verifikasi di-cache 5 menit di signer agar detik mint cepat.
+  - DNS pinning (TOCTOU tertutup untuk jalur HTTP bot + signer):
+    hostname di-resolve dan divalidasi sekali, socket konek ke IP
+    itu, TLS tetap verifikasi hostname asli (SNI + sertifikat).
+    Berlaku RPC, webhook, API OpenSea (Python) dan
+    `verifyRpcChainId` (signer, lookup terpin). Redirect tetap
+    tidak diikuti. Sisa jujur: provider ethers WalletConnect di
+    signer memakai RPC hostname bawaan tetap (chainId + code +
+    simulasi tetap dicek sebelum sign); pinning di jalur itu belum.
+  - Klaim CI dikoreksi: repo ini BELUM punya GitHub Actions --
+    workflow tidak bisa di-push token tanpa scope `workflow`.
+    Tes dijalankan lokal sampai pemilik menambahkannya.
+- Kompatibilitas: auto-approval `setApprovalForAll` ke conduit yang
+  belum ter-deploy di chain itu sekarang manual; file key di folder
+  induk yang bisa ditulis user lain ditolak (pindah ke folder 700).
+
 ## 1.4.0 — 2027-01-01
 
 - Perbaikan temuan audit GPT v1.3.0 (P0/P1/P2):
@@ -33,8 +70,9 @@
   - secp256k1: validasi key/hash, `verify_hash`, retry kandidat
     RFC6979, test vector deterministik; didokumentasikan tidak
     constant-time (zero-dependency, belum migrasi native).
-  - CI GitHub Actions: unit test Python, syntax check + tes signer
-    (`node --test`), `npm audit`, scan-leak fail-closed.
+  - CI GitHub Actions: TIDAK jadi terpasang -- file workflow tidak
+    bisa di-push dengan token tanpa scope `workflow` (lihat koreksi
+    1.4.1); tes tetap dijalankan lokal.
 - Kompatibilitas: approval `dataPrefix` lama berhenti bekerja;
   file key/state signer berizin longgar/symlink sekarang ditolak
   (chmod 600 file aslinya); jaringan fake-IP perlu

@@ -173,9 +173,10 @@ def resolve_public_url(url: str, kind: str = "rpc",
     Host localhost eksplisit yang memang diizinkan validate_url
     dilewati. Return daftar IP hasil resolusi (kosong untuk lokal).
 
-    Catatan jujur: ini cek sebelum fetch; jendela TOCTOU sangat kecil
-    antara cek dan koneksi urllib tetap ada, tapi hostname yang
-    memang menunjuk internal selalu tertangkap di sini.
+    Return IP dipakai pemanggil untuk DNS pinning (pinned_http):
+    koneksi dibuka ke IP ini, bukan resolve ulang, jadi jawaban DNS
+    kedua yang jahat tidak bisa mengalihkan koneksi (TOCTOU tertutup
+    untuk jalur HTTP bot ini).
     """
     validate_url(url, kind, allow_local=allow_local)
     parts = urlsplit(url.strip())

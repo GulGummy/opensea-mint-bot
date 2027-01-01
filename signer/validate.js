@@ -1,6 +1,8 @@
 // Shared input validation for the signer: tx target, typed-data target,
 // RPC URLs. Pure/local only -- no network except verifyRpcChainId
-// (explicit call). Generic: no operator-specific paths or accounts.
+// (explicit call, DNS-pinned). Generic: no operator-specific paths
+// or accounts.
+const dns = require('dns'), https = require('https');
 const ADDR = /^0x[0-9a-fA-F]{40}$/;
 const ZERO = '0x0000000000000000000000000000000000000000';
 const isAddress = a => typeof a === 'string' && ADDR.test(a);
@@ -96,23 +98,85 @@ function validateChainParams(c) {
   if (!Array.isArray(c.rpcUrls) || !c.rpcUrls.length) throw new Error('STOP rpcUrls wajib array tidak kosong');
   return { id, url: validateRpcUrl(c.rpcUrls[0]) };
 }
+// Resolve a hostname ONCE and require every answer to be a public
+// IP. The pinned address is then handed to https.request via the
+// lookup option, so a second (rebinding) DNS answer can never steer
+// the connection internal. TLS still verifies the hostname (SNI +
+// certificate), so pinning does not weaken TLS.
+async function resolvePinnedHost(hostname, lookupAll) {
+  const lookup = lookupAll ||
+    (h => dns.promises.lookup(h, { all: true, verbatim: true }));
+  let addrs;
+  try { addrs = await lookup(hostname); }
+  catch (e) {
+    throw new Error('STOP resolusi DNS RPC ' + hostname +
+      ' gagal (' + e.message + '); ditolak (fail closed)');
+  }
+  if (!Array.isArray(addrs) || !addrs.length)
+    throw new Error('STOP resolusi DNS RPC ' + hostname +
+      ' kosong; ditolak (fail closed)');
+  for (const a of addrs)
+    if (!a || isPrivateHost(a.address))
+      throw new Error('STOP host RPC ' + hostname +
+        ' resolve ke IP non-publik ' + (a && a.address) +
+        '; ditolak (anti DNS rebinding)');
+  return addrs[0];
+}
+function pinnedLookup(pinned) {
+  return (hostname, options, callback) => {
+    if (typeof options === 'function') { callback = options; options = {}; }
+    if (options && options.all)
+      return callback(null, [{ address: pinned.address,
+                               family: pinned.family }]);
+    return callback(null, pinned.address, pinned.family);
+  };
+}
 // An RPC that answers for a different chain must never be registered:
 // simulation/fee reads would describe another network than the approval.
-async function verifyRpcChainId(url, expectedId, timeoutMs = 4000) {
-  validateRpcUrl(url);
-  let r;
-  try {
-    r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'eth_chainId', params: [] }),
-      signal: AbortSignal.timeout(timeoutMs), redirect: 'error' });
-  } catch (e) { throw new Error('STOP RPC tidak bisa diverifikasi chainId-nya: ' + e.message); }
-  if (!r.ok) throw new Error('STOP RPC eth_chainId HTTP ' + r.status);
-  const j = await r.json().catch(() => null);
-  const got = j && /^0x[0-9a-fA-F]+$/.test(String(j.result || '')) ? parseInt(j.result, 16) : null;
+async function verifyRpcChainId(url, expectedId, timeoutMs = 4000, deps = {}) {
+  const clean = validateRpcUrl(url);
+  const u = new URL(clean);
+  const pinned = await resolvePinnedHost(u.hostname, deps.lookupAll);
+  const body = JSON.stringify({ jsonrpc: '2.0', id: 1,
+    method: 'eth_chainId', params: [] });
+  const request = deps.httpsRequest || https.request;
+  const j = await new Promise((resolve, reject) => {
+    const req = request({
+      protocol: 'https:', hostname: u.hostname, port: 443,
+      path: u.pathname || '/', method: 'POST',
+      headers: { 'Content-Type': 'application/json',
+                 'Content-Length': Buffer.byteLength(body) },
+      servername: u.hostname, rejectUnauthorized: true,
+      lookup: pinnedLookup(pinned),
+      timeout: timeoutMs,
+    }, res => {
+      if (res.statusCode !== 200) {
+        res.resume();
+        return reject(new Error('STOP RPC eth_chainId HTTP ' +
+          res.statusCode));
+      }
+      let data = '';
+      res.setEncoding('utf8');
+      res.on('data', c => { data += c;
+        if (data.length > 65536) req.destroy(
+          new Error('respons RPC terlalu besar')); });
+      res.on('end', () => {
+        try { resolve(JSON.parse(data)); } catch { resolve(null); }
+      });
+    });
+    req.on('timeout', () => req.destroy(
+      new Error('RPC eth_chainId timeout')));
+    req.on('error', e => reject(new Error(
+      'STOP RPC tidak bisa diverifikasi chainId-nya: ' + e.message)));
+    req.end(body);
+  });
+  const got = j && /^0x[0-9a-fA-F]+$/.test(String(j.result || ''))
+    ? parseInt(j.result, 16) : null;
   if (got !== expectedId) throw new Error('STOP RPC chainId ' + got + ' tidak cocok dengan chain diminta ' + expectedId);
   return true;
 }
 
 module.exports = { ADDR, isAddress, isNonZeroAddress, parseUint, validData, validateTx,
   assertContractTarget, validateTypedTarget, isPrivateHost, validateRpcUrl,
-  validateChainParams, verifyRpcChainId };
+  validateChainParams, verifyRpcChainId, resolvePinnedHost,
+  pinnedLookup };

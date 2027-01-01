@@ -11,11 +11,9 @@ dicatat tapi tidak menggagalkan mint yang sudah terjadi.
 """
 import json
 import os
-import urllib.request
 
-from .config import (ALLOWED_WEBHOOK_URL_ENVS, SafetyError,
-                     resolve_public_url, validate_url)
-from .rpc import no_redirect_opener
+from .config import ALLOWED_WEBHOOK_URL_ENVS, SafetyError, validate_url
+from .pinned_http import pinned_request
 
 
 def resolve_webhook_url(cfg) -> str:
@@ -69,20 +67,17 @@ def send_webhook(url: str, payload: dict, poster=None, timeout=10.0,
         return False
     body = json.dumps(payload).encode()
     if poster is None:
-        try:
-            resolve_public_url(url, "webhook", allow_local=allow_local)
-        except Exception:
-            return False
-        opener = no_redirect_opener()
-
         def poster(u, b):
-            req = urllib.request.Request(
-                u, data=b, method="POST",
+            # DNS pinning: resolve+validasi sekali, koneksi ke IP
+            # itu; redirect 3xx dikembalikan sebagai status (bukan
+            # 2xx) dan tidak pernah diikuti.
+            status, _h, _raw = pinned_request(
+                u, method="POST", body=b, timeout=timeout,
+                kind="webhook", allow_local=allow_local,
                 headers={"Content-Type": "application/json",
-                         "User-Agent": "fcfs-mint-bot/1.1"})
-            with opener.open(req, timeout=timeout) as resp:
-                resp.read(65536)
-                return resp.status
+                         "User-Agent": "fcfs-mint-bot/1.1"},
+                max_bytes=65536)
+            return status
     try:
         status = poster(url, body)
     except Exception:

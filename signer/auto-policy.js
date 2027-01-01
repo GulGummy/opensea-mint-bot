@@ -20,6 +20,16 @@ const FILE = process.env.AGENT_WALLET_AUTO_POLICY ||
 // and is refused. Chains outside this map get no conduit auto-approval.
 const CONDUIT = '0x1e0049783f008a0085193e00003d00cd54003c71';
 const CONDUITS_BY_CHAIN = { 1: CONDUIT, 8453: CONDUIT, 57073: CONDUIT };
+// On-chain verification (v1.4.1): the hardcoded map above is only an
+// expectation. Auto-approval that touches a conduit additionally
+// requires a live ConduitController.getConduit(standard key) read on
+// the SAME chain returning that operator with exists=true and code
+// deployed at both controller and conduit. No live proof (RPC down,
+// conduit not deployed yet, wrong chain) = manual approval fallback.
+const CONDUIT_CONTROLLER = '0x00000000f9490004c11cef243f5400493c00ad63';
+const OPENSEA_CONDUIT_KEY =
+  '0x0000007b02230091a7ed01230072f7006a004d60a8d4e71d599b8104250f0000';
+const GET_CONDUIT_SELECTOR = '0x6e9bfd9f'; // getConduit(bytes32)
 const SEADROP = '0x00005ea00ac477b1030ce78506496e8c2de24bf5';
 const SEAPORT = ['0x0000000000000068f116a894984e2db1123eb395',
   '0x00000000000000adc04c56bf30ac9d3c0aaf14dc',
@@ -105,16 +115,27 @@ function addrAt(w, i) {
   return '0x' + w[i].slice(24);
 }
 const bytes32At = (w, i) => (i < w.length ? '0x' + w[i] : null);
-const conduitKeyOk = (p, k) => eq(k, ZERO32) || inList(p.allowedConduitKeys || [], k);
+// Non-zero conduit key: operator-allowlisted AND verified on-chain
+// for this chain (opts.verifiedConduitKeys, filled by the signer
+// after verifyConduitKeyOnChain). Allowlist alone is not proof the
+// key maps to a real conduit on this chain.
+const conduitKeyOk = (p, k, opts) => eq(k, ZERO32) ||
+  (inList(p.allowedConduitKeys || [], k) &&
+   inList((opts && opts.verifiedConduitKeys) || [], k));
 
 // setApprovalForAll(address,bool): operator must be the official
 // OpenSea conduit, approved=true, and the NFT contract (tx.to) must be
 // an allowlisted collection. Exact calldata length, zero value.
-function dissectSetApproval(p, tx, d, value, chainId) {
+function dissectSetApproval(p, tx, d, value, chainId, opts) {
   if (value !== 0n || d.w.length !== 2 || !inList(p.collections, tx.to)) return null;
   const operator = addrAt(d.w, 0), flag = uintAt(d.w, 1);
   const conduit = CONDUITS_BY_CHAIN[Number(chainId)];
   if (!conduit || !eq(operator, conduit) || flag !== 1n) return null;
+  // Live on-chain proof for THIS chain is mandatory (see header):
+  // opts.conduitOperator/conduitChainId come from
+  // verifyConduitOnChain in the signer, never from the dapp.
+  if (!opts || Number(opts.conduitChainId) !== Number(chainId) ||
+      !eq(opts.conduitOperator, conduit)) return null;
   return 'opensea-conduit-approval';
 }
 // SeaDrop mintPublic(address nftContract,address feeRecipient,
@@ -138,7 +159,7 @@ function dissectSeaDrop(p, tx, d, walletAddress) {
 // total within the value cap (checked in caps()). Conduit keys must be
 // zero or explicitly allowlisted by the operator; signature and the
 // dynamic tails must decode fully with no trailing bytes.
-function dissectFulfill(p, tx, d, value) {
+function dissectFulfill(p, tx, d, value, opts) {
   if (!inList(SEAPORT, tx.to)) return null;
   const w = d.w;
   if (uintAt(w, 0) !== 32n || w.length < 19) return null; // tuple offset
@@ -155,7 +176,7 @@ function dissectFulfill(p, tx, d, value) {
   if (offerAmount == null || offerAmount < 1n || offerAmount > BigInt(p.maxQuantity)) return null;
   const now = BigInt(Math.floor(Date.now() / 1000));
   if (startTime == null || endTime == null || startTime > now || endTime <= now) return null;
-  if (!conduitKeyOk(p, offererConduitKey) || !conduitKeyOk(p, fulfillerConduitKey)) return null;
+  if (!conduitKeyOk(p, offererConduitKey, opts) || !conduitKeyOk(p, fulfillerConduitKey, opts)) return null;
   // additionalRecipients: offset (from tuple start) -> length, then
   // (amount, recipient) pairs. Signature: offset -> length + bytes.
   const recOff = uintAt(w, t(16)), sigOff = uintAt(w, t(17));
@@ -181,14 +202,14 @@ function dissectFulfill(p, tx, d, value) {
   if (total !== value || total > BigInt(p.maxValueWei)) return null;
   return 'seaport-fulfill';
 }
-function matchTx(tx, chainId, origin, walletAddress) {
+function matchTx(tx, chainId, origin, walletAddress, opts) {
   const p = load(); if (!p) return null;
   const c = caps(p, tx, chainId, origin); if (!c) return null;
   const d = words(tx.data); if (!d) return null;
   let kind = null;
-  if (d.sel === SELECTORS.fulfillBasicOrder) kind = dissectFulfill(p, tx, d, c.value);
+  if (d.sel === SELECTORS.fulfillBasicOrder) kind = dissectFulfill(p, tx, d, c.value, opts);
   else if (d.sel === SELECTORS.seadropMintPublic) kind = dissectSeaDrop(p, tx, d, walletAddress);
-  else if (d.sel === SELECTORS.setApprovalForAll) kind = dissectSetApproval(p, tx, d, c.value, chainId);
+  else if (d.sel === SELECTORS.setApprovalForAll) kind = dissectSetApproval(p, tx, d, c.value, chainId, opts);
   if (!kind) return null;
   return { auto: true, kind, ap: { origin, chainId: Number(chainId), autoPolicy: true },
     value: c.value, maxGas: BigInt(p.maxGas), maxFeePerGas: BigInt(p.maxFeePerGasWei),
@@ -200,7 +221,7 @@ function matchTx(tx, chainId, origin, walletAddress) {
 // allowlisted fee recipient (fees bounded by maxFeeBps of the total),
 // price within [min,max], open order type, sane time window, conduit
 // key zero or explicitly allowlisted.
-function matchTyped(t, chainId, origin, walletAddress) {
+function matchTyped(t, chainId, origin, walletAddress, opts) {
   const p = load(); if (!p) return null;
   if (origin !== p.origin || !p.chainIds.map(Number).includes(Number(chainId))) return null;
   const d = (t && t.domain) || {}, m = (t && t.message) || {};
@@ -208,7 +229,7 @@ function matchTyped(t, chainId, origin, walletAddress) {
   if (!/seaport/i.test(String(d.name || '')) || t.primaryType !== 'OrderComponents') return null;
   if (!walletAddress || !eq(m.offerer, walletAddress)) return null;
   if (![0, 1].includes(Number(m.orderType))) return null; // open orders only
-  if (!conduitKeyOk(p, m.conduitKey || ZERO32)) return null;
+  if (!conduitKeyOk(p, m.conduitKey || ZERO32, opts)) return null;
   if (!Array.isArray(m.offer) || !m.offer.length || m.offer.length > 16 ||
       !Array.isArray(m.consideration) || !m.consideration.length || m.consideration.length > 16) return null;
   for (const o of m.offer) {
@@ -235,6 +256,44 @@ function matchTyped(t, chainId, origin, walletAddress) {
   if (!Number.isFinite(start) || !Number.isFinite(end) ||
       !(start <= now + 300 && end > now && end - start <= Number(p.listing.maxDurationSec))) return null;
   return { auto: true, kind: 'seaport-listing', totalWei: total.toString() };
+}
+
+// --- live conduit verification -------------------------------------
+// rpcCall(method, params) -> Promise<result hex>. Injected so tests
+// run offline with a mock; the signer passes its chain RPC. Every
+// failure returns null (manual approval), never throws into signing.
+async function verifyConduitKeyOnChain(chainId, conduitKey, rpcCall) {
+  try {
+    if (typeof rpcCall !== 'function') return null;
+    if (!/^0x[0-9a-fA-F]{64}$/.test(String(conduitKey || ''))) return null;
+    const cid = await rpcCall('eth_chainId', []);
+    if (parseInt(cid, 16) !== Number(chainId)) return null;
+    const controllerCode = await rpcCall('eth_getCode',
+      [CONDUIT_CONTROLLER, 'latest']);
+    if (!controllerCode || controllerCode === '0x') return null;
+    const raw = await rpcCall('eth_call', [{
+      to: CONDUIT_CONTROLLER,
+      data: GET_CONDUIT_SELECTOR + String(conduitKey).slice(2).toLowerCase(),
+    }, 'latest']);
+    const hex = String(raw || '').toLowerCase();
+    if (!/^0x[0-9a-f]{128}$/.test(hex)) return null;
+    const operator = '0x' + hex.slice(2 + 24, 2 + 64);
+    const exists = BigInt('0x' + hex.slice(2 + 64)) === 1n;
+    if (!exists || eq(operator, ZERO)) return null;
+    const conduitCode = await rpcCall('eth_getCode', [operator, 'latest']);
+    if (!conduitCode || conduitCode === '0x') return null;
+    return operator;
+  } catch { return null; }
+}
+// Standard OpenSea conduit: verified operator must also equal the
+// expected per-chain address. Returns opts for matchTx, or null.
+async function verifyConduitOnChain(chainId, rpcCall) {
+  const expected = CONDUITS_BY_CHAIN[Number(chainId)];
+  if (!expected) return null;
+  const operator = await verifyConduitKeyOnChain(
+    chainId, OPENSEA_CONDUIT_KEY, rpcCall);
+  if (!operator || !eq(operator, expected)) return null;
+  return { conduitOperator: operator, conduitChainId: Number(chainId) };
 }
 if (require.main === module) {
   const cmd = process.argv[2], args = process.argv.slice(3);
@@ -272,4 +331,6 @@ if (require.main === module) {
   }
 }
 module.exports = { FILE, DEFAULT, SELECTORS, CONDUIT, CONDUITS_BY_CHAIN, SEADROP, SEAPORT,
-  OPENSEA_FEE_RECIPIENT, load, save, validPolicy, matchTx, matchTyped };
+  CONDUIT_CONTROLLER, OPENSEA_CONDUIT_KEY,
+  OPENSEA_FEE_RECIPIENT, load, save, validPolicy, matchTx, matchTyped,
+  verifyConduitOnChain, verifyConduitKeyOnChain };

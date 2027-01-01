@@ -30,7 +30,10 @@
 //                       consumption by a different origin, not impersonation
 //                       of an allowlisted origin by a URI you paste yourself.
 // Auto-approval (auto-policy.js) is default OFF: it needs an explicit
-// operator policy file plus full dissection of recipients/token/price;
+// operator policy file plus full dissection of recipients/token/price,
+// and any conduit it touches must be verified on-chain for that chain
+// first (opts.conduitOperator / opts.verifiedConduitKeys, filled by
+// the signer from ConduitController reads -- never from the dapp);
 // a self-claimed WalletConnect origin alone never enables it, and
 // personal_sign/SIWE is never auto-approved. Everything else falls
 // back to the one-time manual approvals above.
@@ -133,7 +136,7 @@ function checkTyped(t, chainId, origin, opts) {
   if (dom.chainId == null) throw new Error('STOP typed-data tanpa domain.chainId ditolak (replay lintas chain). ' + detail);
   if (!dom.verifyingContract) throw new Error('STOP typed-data tanpa verifyingContract ditolak. ' + detail);
   validate.validateTypedTarget(t); // verifyingContract alamat non-zero, chainId bulat positif
-  const autoT = require('./auto-policy').matchTyped(t, chainId, origin, opts && opts.walletAddress);
+  const autoT = require('./auto-policy').matchTyped(t, chainId, origin, opts && opts.walletAddress, opts);
   if (autoT) return autoT;
   return need('approve-typed.json', 'typed-data. ' + detail, ap => {
     checkOrigin(ap, origin, 'typed-data');
@@ -195,7 +198,7 @@ function checkTx(tx, chainId, origin, opts) {
   const gasReq = tx.gas != null ? BigInt(tx.gas) : (tx.gasLimit != null ? BigInt(tx.gasLimit) : null);
   const feeReq = tx.maxFeePerGas != null ? BigInt(tx.maxFeePerGas) : (tx.gasPrice != null ? BigInt(tx.gasPrice) : null);
   const cc = require('./contract-check').check(tx);
-  if (!cc.tooDeep && !cc.undecodable) { const auto = require('./auto-policy').matchTx(tx, chainId, origin, opts && opts.walletAddress); if (auto) return { ...auto, cc }; }
+  if (!cc.tooDeep && !cc.undecodable) { const auto = require('./auto-policy').matchTx(tx, chainId, origin, opts && opts.walletAddress, opts); if (auto) return { ...auto, cc }; }
   let maxGas, maxFeePerGas, maxTotalFee;
   const ap = need('approve.json', 'tx ' + tx.to + ' value ' + value + ' origin=' + origin, a => {
     checkOrigin(a, origin, 'tx');

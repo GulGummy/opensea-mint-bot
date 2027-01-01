@@ -1,28 +1,18 @@
-"""JSON-RPC client stdlib (urllib). Tidak pernah mengirim private key.
+"""JSON-RPC client stdlib. Tidak pernah mengirim private key.
 
 URL RPC divalidasi (https wajib kecuali localhost eksplisit, host
-internal/private/metadata dan userinfo ditolak) dan redirect tidak
-diikuti, supaya RPC tidak bisa mengalihkan request ke host internal.
+internal/private/metadata dan userinfo ditolak), redirect tidak
+diikuti, dan koneksi di-pin ke IP hasil resolusi yang sudah
+divalidasi (pinned_http) supaya jawaban DNS kedua yang jahat
+(rebinding) tidak bisa mengalihkan request ke host internal.
+TLS tetap diverifikasi terhadap hostname asli.
 """
-import http.client
 import json
 import time
-import urllib.error
-import urllib.request
-
 from .config import SafetyError, resolve_public_url, validate_url
+from .pinned_http import PinnedHttpError, pinned_request
 
 MAX_RPC_RESPONSE_BYTES = 5 * 1024 * 1024
-
-
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        raise urllib.error.URLError(
-            "redirect ditolak (ke host lain tidak diikuti)")
-
-
-def no_redirect_opener():
-    return urllib.request.build_opener(_NoRedirect)
 
 
 class RpcError(Exception):
@@ -41,10 +31,10 @@ class RpcClient:
         self.url = validate_url(url, "rpc")
         self.timeout = timeout
         self._id = 0
-        self._opener = no_redirect_opener()
         self._resolver = resolver
         try:
-            resolve_public_url(self.url, "rpc", resolver=resolver)
+            self._pinned_ips = resolve_public_url(
+                self.url, "rpc", resolver=resolver)
         except SafetyError as err:
             raise RpcError(str(err)) from err
         self._dns_checked_at = time.monotonic()
@@ -54,7 +44,8 @@ class RpcClient:
                 <= self.DNS_CACHE_SECONDS:
             return
         try:
-            resolve_public_url(self.url, "rpc", resolver=self._resolver)
+            self._pinned_ips = resolve_public_url(
+                self.url, "rpc", resolver=self._resolver)
         except SafetyError as err:
             raise RpcError(str(err)) from err
         self._dns_checked_at = time.monotonic()
@@ -64,19 +55,22 @@ class RpcClient:
         self._id += 1
         body = json.dumps({"jsonrpc": "2.0", "id": self._id,
                            "method": method, "params": params or []}).encode()
-        req = urllib.request.Request(
-            self.url, data=body,
-            headers={"Content-Type": "application/json",
-                     "User-Agent": "fcfs-mint-bot/1.0"})
         try:
-            with self._opener.open(req, timeout=self.timeout) as resp:
-                raw = resp.read(MAX_RPC_RESPONSE_BYTES + 1)
-        except urllib.error.URLError as exc:
-            raise RpcError("RPC tidak terjangkau: %s" % exc.reason) from exc
-        except (OSError, http.client.HTTPException) as exc:
-            raise RpcError("RPC tidak terjangkau: %s" % exc) from exc
-        if len(raw) > MAX_RPC_RESPONSE_BYTES:
-            raise RpcError("respons RPC terlalu besar; ditolak")
+            status, _headers, raw = pinned_request(
+                self.url, method="POST", body=body,
+                headers={"Content-Type": "application/json",
+                         "User-Agent": "fcfs-mint-bot/1.0"},
+                timeout=self.timeout, kind="rpc",
+                pinned_ips=self._pinned_ips or None,
+                max_bytes=MAX_RPC_RESPONSE_BYTES)
+        except PinnedHttpError as err:
+            raise RpcError("RPC tidak terjangkau: %s" % err) from err
+        if 300 <= status < 400:
+            raise RpcError(
+                "RPC membalas redirect HTTP %d; ditolak "
+                "(redirect ke host lain tidak diikuti)" % status)
+        if status != 200:
+            raise RpcError("RPC membalas HTTP %d" % status)
         try:
             payload = json.loads(raw.decode())
         except (ValueError, UnicodeDecodeError) as exc:
@@ -90,7 +84,6 @@ class RpcClient:
                                err.get("code"), err.get("data"))
             raise RpcError(str(err))
         return payload.get("result")
-
 
 def hex_to_int(value) -> int:
     if value is None:
