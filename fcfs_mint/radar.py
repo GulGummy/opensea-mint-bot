@@ -74,6 +74,8 @@ from .pinned_http import (PinnedHttpError, network_mode_note,
                           pinned_request)
 from .chains import CHAINS, normalize_chain_name
 from .rpc import RpcClient
+from .secure_state import (open_lock_file, read_state_text,
+                           write_state_text)
 from .seadrop import (KNOWN_FEE_RECIPIENTS, KNOWN_SEADROP_BY_CHAIN_ID,
                       get_mint_stats, probe_drop)
 from .secp256k1 import private_to_address
@@ -512,7 +514,18 @@ def _stats_numbers(stats):
 # --- state persisten --------------------------------------------------------
 
 class RadarState:
-    """State JSON atomik izin 600 + lock proses anti dobel."""
+    """State JSON atomik izin 600 + lock proses anti dobel.
+
+    Pola file sama dengan state idempotency (secure_state):
+    parent khusus 700 diverifikasi tanpa chmod folder lama,
+    lock/state dibuka O_NOFOLLOW + fstat lewat descriptor
+    parent, baca hanya dari fd terverifikasi, tulis temp unik
+    O_EXCL|O_NOFOLLOW + fsync + replace. Symlink state/lock/
+    temp/parent yang ditanam duluan ditolak dan targetnya tidak
+    pernah ditimpa.
+    """
+
+    LABEL = "state radar"
 
     def __init__(self, path):
         self.path = os.path.abspath(os.path.expanduser(path))
@@ -522,9 +535,7 @@ class RadarState:
                      "daily": {}}
 
     def acquire_lock(self):
-        parent = os.path.dirname(self.path)
-        os.makedirs(parent, mode=0o700, exist_ok=True)
-        fd = os.open(self.lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+        fd = open_lock_file(self.lock_path, self.LABEL, RadarError)
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError as err:
@@ -544,12 +555,12 @@ class RadarState:
                 self._lock_fd = None
 
     def load(self):
-        try:
-            with open(self.path, "r", encoding="utf-8") as fh:
-                raw = json.load(fh)
-        except FileNotFoundError:
+        text = read_state_text(self.path, self.LABEL, RadarError)
+        if text is None:
             return self.data
-        except (ValueError, OSError) as err:
+        try:
+            raw = json.loads(text)
+        except ValueError as err:
             raise RadarError(
                 "state radar %s rusak/tidak terbaca (%s); berhenti, "
                 "tidak menebak riwayat mint" % (self.path, err)) from err
@@ -566,21 +577,10 @@ class RadarState:
         return self.data
 
     def save(self):
-        parent = os.path.dirname(self.path)
-        os.makedirs(parent, mode=0o700, exist_ok=True)
-        tmp = "%s.tmp.%d" % (self.path, os.getpid())
-        fd = os.open(tmp, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                json.dump(self.data, fh, indent=2, sort_keys=True)
-                fh.write("\n")
-                fh.flush()
-                os.fsync(fh.fileno())
-            os.replace(tmp, self.path)
-            os.chmod(self.path, 0o600)
-        finally:
-            if os.path.exists(tmp):
-                os.unlink(tmp)
+        write_state_text(
+            self.path,
+            json.dumps(self.data, indent=2, sort_keys=True) + "\n",
+            self.LABEL, RadarError)
 
 
 # --- radar ------------------------------------------------------------------

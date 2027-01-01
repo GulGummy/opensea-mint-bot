@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.7.8 — 2027-01-01
+
+- RadarState tahan serangan symlink, pola file sama dengan state
+  idempotency (`secure_state` bersama): parent khusus 700
+  diverifikasi tanpa chmod folder lama (folder baru hanya dibuat
+  700 bila belum ada), lock/state dibuka `O_NOFOLLOW` + `fstat`
+  lewat descriptor parent, baca state hanya dari fd
+  terverifikasi, tulis temp unik acak `O_CREAT|O_EXCL|O_NOFOLLOW`
+  izin 600 + fsync + `os.replace` lewat `dir_fd` + fsync folder.
+  Symlink state/lock/temp/parent yang ditanam duluan ditolak fail
+  closed dan targetnya tidak pernah ditimpa; temp idempotency
+  ikut pola unik O_EXCL yang sama. Tes serangan symlink
+  state/lock/temp/parent + parent longgar tanpa chmod.
+
 ## 1.7.7 — 2027-01-01
 
 - Folder parent state idempotency tidak lagi di-chmod diam-diam:
