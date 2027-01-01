@@ -395,13 +395,16 @@ python3 -m fcfs_mint.radar --config <radar-config.json> --broadcast --yes
 Persistent state (`state_file`, mode `600`) stores momentum snapshots,
 pre-broadcast claims, mint results, and the daily budget; a process
 lock prevents two radars double-minting. The Radar state file uses the
-same safe pattern as the idempotency state: a dedicated parent folder
-with mode `700` (an existing folder is only verified, never chmodded
-automatically — move `state_file` into a dedicated `700` folder if it
-is rejected), lock/state opened with `O_NOFOLLOW` + `fstat`, and
-atomic writes through a unique `O_EXCL` temp file; planted
-state/lock/temp/parent symlinks are rejected and their targets are
-never overwritten. A stale claim after restart
+same safe pattern as the idempotency state: every component of the
+parent path is validated with `lstat` + per-level `dir_fd`
+`O_NOFOLLOW` + `fstat` inode/owner/mode (middle/ancestor/final
+symlinks are rejected), the final parent folder is a dedicated
+mode `700` folder (an existing folder is only verified, never
+chmodded automatically — move `state_file` into a dedicated `700`
+folder with no symlinks in its path if it is rejected), lock/state
+opened with `O_NOFOLLOW` + `fstat`, and atomic writes through a
+unique `O_EXCL` temp file; planted state/lock/temp symlinks are
+rejected and their targets are never overwritten. A stale claim after restart
 with unknown tx outcome is marked `unknown` and never auto-retried.
 Before broadcast, the worst-case budget (mint price + worst-case gas)
 and one mint slot are reserved in state: an unknown/timed-out tx keeps

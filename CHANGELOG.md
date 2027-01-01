@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.7.9 — 2027-01-01
+
+- Symlink komponen tengah/ancestor path state ditutup
+  (`secure_state` bersama Radar + idempotency): semua komponen
+  folder parent divalidasi satu per satu dari root memakai
+  `lstat` relatif `dir_fd` level sebelumnya, dibuka
+  `O_DIRECTORY|O_NOFOLLOW` per level, lalu `fstat` inode sama
+  dengan `lstat` + owner + mode. Symlink tengah/ancestor/akhir
+  dan komponen `..` ditolak fail closed sebelum file state/
+  lock/temp disentuh; folder khusus yang belum ada hanya dibuat
+  700 lewat `mkdir(dir_fd=...)`, ancestor lama tidak di-chmod.
+  Tes symlink tengah (parent akhir 700 di target), ancestor
+  dengan parent belum ada (tidak dibuat di target), idempotency
+  pola sama, dan komponen `..`.
+
 ## 1.7.8 — 2027-01-01
 
 - RadarState tahan serangan symlink, pola file sama dengan state

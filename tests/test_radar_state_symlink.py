@@ -1,10 +1,12 @@
-"""Regresi serangan symlink RadarState v1.7.7 -> 1.7.8.
+"""Regresi serangan symlink RadarState v1.7.7 -> 1.7.9.
 
 State/lock/temp/parent symlink yang ditanam duluan tidak boleh
 diikuti atau menimpa file target; pola file sama dengan state
-idempotency (parent khusus 700 tanpa chmod folder lama, lock/
-state O_NOFOLLOW + fstat, baca fd terverifikasi, temp unik
-O_EXCL|O_NOFOLLOW + fsync + replace).
+idempotency (semua komponen path parent divalidasi lstat +
+dir_fd O_NOFOLLOW per level + fstat inode/owner/mode, symlink
+tengah/ancestor/akhir ditolak, parent khusus 700 tanpa chmod
+folder lama, lock/state O_NOFOLLOW + fstat, baca fd
+terverifikasi, temp unik O_EXCL|O_NOFOLLOW + fsync + replace).
 """
 import json
 import os
@@ -17,7 +19,8 @@ from unittest import mock
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from fcfs_mint import secure_state
-from fcfs_mint.idempotency import IdempotencyStore, execution_key
+from fcfs_mint.idempotency import (IdempotencyError,
+                                   IdempotencyStore, execution_key)
 from fcfs_mint.radar import RadarError, RadarState
 
 
@@ -71,6 +74,71 @@ class RadarStateSymlink(unittest.TestCase):
                 action()
         self.assertEqual(mode(target), 0o700)
         self.assertEqual(os.listdir(target), [])
+
+    def test_middle_symlink_component_rejected_target_kept(self):
+        # Symlink di komponen tengah: parent akhir di target
+        # memang folder asli 700, tapi jalur ke sana melewati
+        # symlink ancestor -> wajib ditolak semua aksi.
+        target = os.path.join(self.tmp.name, "target")
+        khusus = os.path.join(target, "khusus")
+        os.makedirs(khusus)
+        os.chmod(target, 0o755)
+        os.chmod(khusus, 0o700)
+        link = os.path.join(self.tmp.name, "tautan-tengah")
+        os.symlink(target, link)
+        state = RadarState(
+            os.path.join(link, "khusus", "state.json"))
+        for action in (state.acquire_lock, state.load, state.save):
+            with self.assertRaises(RadarError):
+                action()
+        self.assertTrue(os.path.islink(link))
+        self.assertEqual(mode(target), 0o755)
+        self.assertEqual(mode(khusus), 0o700)
+        self.assertEqual(os.listdir(khusus), [])
+        self.assertEqual(self.victim_text(), "jangan ditimpa\n")
+
+    def test_ancestor_symlink_missing_parent_not_created(self):
+        # Parent belum ada di balik symlink ancestor: folder
+        # khusus tidak boleh dibuat di dalam target symlink.
+        target = os.path.join(self.tmp.name, "target-ancestor")
+        os.mkdir(target)
+        os.chmod(target, 0o755)
+        umum = os.path.join(self.tmp.name, "umum")
+        os.mkdir(umum)
+        os.chmod(umum, 0o755)
+        link = os.path.join(umum, "tautan")
+        os.symlink(target, link)
+        state = RadarState(
+            os.path.join(link, "khusus", "state.json"))
+        for action in (state.acquire_lock, state.load, state.save):
+            with self.assertRaises(RadarError):
+                action()
+        self.assertTrue(os.path.islink(link))
+        self.assertEqual(os.listdir(target), [])
+        self.assertEqual(mode(target), 0o755)
+
+    def test_middle_symlink_idempotency_same_pattern(self):
+        target = os.path.join(self.tmp.name, "target-idem")
+        khusus = os.path.join(target, "khusus")
+        os.makedirs(khusus)
+        os.chmod(target, 0o755)
+        os.chmod(khusus, 0o700)
+        link = os.path.join(self.tmp.name, "tautan-idem")
+        os.symlink(target, link)
+        store = IdempotencyStore(
+            os.path.join(link, "khusus", "fcfs.json"))
+        with self.assertRaises(IdempotencyError):
+            store.get("kunci")
+        self.assertEqual(os.listdir(khusus), [])
+
+    def test_dotdot_component_rejected(self):
+        # Komponen '..' tidak boleh melompati validasi per level.
+        state_path = os.path.join(
+            self.tmp.name, "umum", "..", "khusus", "state.json")
+        with self.assertRaises(RadarError):
+            with secure_state.parent_dir_fd(
+                    state_path, "state radar", RadarError):
+                pass
 
     def test_existing_loose_parent_rejected_without_chmod(self):
         for loose in (0o755, 0o750, 0o777):

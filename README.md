@@ -609,12 +609,15 @@ python3 -m fcfs_mint.radar --config <config-radar.json> --broadcast --yes
 State persisten (`state_file`, izin 600) menyimpan snapshot momentum,
 klaim sebelum broadcast, hasil mint, dan budget harian; lock proses
 mencegah dua radar mint dobel. File state Radar memakai pola aman
-yang sama dengan state idempotency: folder parent khusus izin 700
-(folder lama hanya diverifikasi, tidak di-chmod otomatis — pindahkan
-`state_file` ke folder khusus 700 bila ditolak), lock/state dibuka
-`O_NOFOLLOW` + `fstat`, dan tulis atomik lewat temp unik `O_EXCL`;
-symlink state/lock/temp/parent yang ditanam duluan ditolak dan
-targetnya tidak ditimpa. Klaim basi sesudah restart yang hasil
+yang sama dengan state idempotency: semua komponen path folder
+parent divalidasi `lstat` + `dir_fd` `O_NOFOLLOW` per level +
+`fstat` inode/owner/mode (symlink tengah/ancestor/akhir ditolak),
+folder parent akhir khusus izin 700 (folder lama hanya
+diverifikasi, tidak di-chmod otomatis — pindahkan `state_file` ke
+folder khusus 700 tanpa symlink di jalurnya bila ditolak),
+lock/state dibuka `O_NOFOLLOW` + `fstat`, dan tulis atomik lewat
+temp unik `O_EXCL`; symlink state/lock/temp yang ditanam duluan
+ditolak dan targetnya tidak ditimpa. Klaim basi sesudah restart yang hasil
 tx-nya tidak diketahui ditandai `unknown` dan tidak dicoba ulang
 otomatis. Sebelum broadcast, budget worst-case (harga mint + gas
 terburuk) dan satu slot mint direservasi di state: tx unknown/timeout
