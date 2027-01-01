@@ -444,3 +444,95 @@ test('integrasi RPC signer: mock testnet Sepolia read-only via pinned', async ()
     [{ to: '0x' + '11'.repeat(20) }]), '0x5208');
   assert.ok(!seen.includes('eth_sendRawTransaction'));
 });
+
+test('integrasi: verifyRpcChainId menolak id/result tidak valid', async () => {
+  const lookupAll = async () => [{ address: '93.184.216.34', family: 4 }];
+  for (const body of [
+    '{"jsonrpc":"2.0","id":99,"result":"0x2105"}',
+    '{"jsonrpc":"2.0","id":1}',
+    '{"jsonrpc":"1.0","id":1,"result":"0x2105"}',
+  ]) {
+    const httpsRequest = (opts, cb) => {
+      const req = new EventEmitter();
+      req.write = () => {};
+      req.destroy = e => req.emit('error', e);
+      req.end = () => {
+        const res = new EventEmitter();
+        res.statusCode = 200; res.headers = {};
+        res.setEncoding = () => {}; res.resume = () => {};
+        cb(res);
+        res.emit('data', body);
+        res.emit('end');
+      };
+      return req;
+    };
+    await assert.rejects(validate.verifyRpcChainId(
+      'https://rpc.example', 8453, 1000,
+      { lookupAll, httpsRequest }), /tidak valid/);
+  }
+});
+
+test('integrasi: pin IP mati coba IP lain lalu resolve ulang', async () => {
+  let lookups = 0;
+  const lookupAll = async () => {
+    lookups++;
+    return lookups === 1
+      ? [{ address: '93.184.216.34', family: 4 },
+         { address: '93.184.216.35', family: 4 }]
+      : [{ address: '93.184.216.36', family: 4 }];
+  };
+  const tried = [];
+  const httpsRequest = (opts, cb) => {
+    const req = new EventEmitter();
+    req.write = () => {};
+    req.destroy = e => req.emit('error', e);
+    req.end = () => {
+      opts.lookup('rpc.example', {}, (e, addr) => {
+        tried.push(addr);
+        if (addr !== '93.184.216.36') {
+          const err = new Error('connect ECONNREFUSED');
+          err.code = 'ECONNREFUSED';
+          req.emit('error', err);
+          return;
+        }
+        const res = new EventEmitter();
+        res.statusCode = 200; res.statusMessage = 'OK'; res.headers = {};
+        cb(res);
+        res.emit('data', Buffer.from('{"ok":true}'));
+        res.emit('end');
+      });
+    };
+    return req;
+  };
+  const cache = new Map();
+  const out = await pinnedRpc.pinnedHttpsRequest(
+    'https://rpc.example', { method: 'POST', body: '{}' },
+    { lookupAll, httpsRequest }, cache);
+  assert.equal(out.statusCode, 200);
+  assert.deepEqual(tried,
+    ['93.184.216.34', '93.184.216.35', '93.184.216.36']);
+  assert.equal(lookups, 2);
+});
+
+test('integrasi: TLS gagal tidak coba IP lain', async () => {
+  let attempts = 0;
+  const httpsRequest = (opts, cb) => {
+    const req = new EventEmitter();
+    req.write = () => {};
+    req.destroy = e => req.emit('error', e);
+    req.end = () => {
+      attempts++;
+      const err = new Error('certificate hostname mismatch');
+      err.code = 'ERR_TLS_CERT_ALTNAME_INVALID';
+      req.emit('error', err);
+    };
+    return req;
+  };
+  await assert.rejects(pinnedRpc.pinnedHttpsRequest(
+    'https://rpc.example', { method: 'POST', body: '{}' },
+    { lookupAll: async () => [
+        { address: '93.184.216.34', family: 4 },
+        { address: '93.184.216.35', family: 4 }],
+      httpsRequest }), /tidak fallback/);
+  assert.equal(attempts, 1);
+});

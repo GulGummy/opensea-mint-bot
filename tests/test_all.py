@@ -74,7 +74,8 @@ class MockRpc:
             return hex(7)
         if method == "eth_sendRawTransaction":
             self.sent.append(params[0])
-            return "0x" + "ab" * 32
+            from fcfs_mint.tx import tx_hash
+            return tx_hash(bytes.fromhex(params[0][2:]))
         if method == "eth_getTransactionReceipt":
             if self.receipts:
                 return self.receipts.pop(0)

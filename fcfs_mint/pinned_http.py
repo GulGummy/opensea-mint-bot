@@ -22,7 +22,12 @@ _LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 
 
 class PinnedHttpError(Exception):
-    pass
+    """kind: connect (boleh resolve ulang sekali), tls/too_large
+    (fail closed, jangan coba jalur lain)."""
+
+    def __init__(self, message, kind="connect"):
+        super().__init__(message)
+        self.kind = kind
 
 
 def _default_connector(ip, port, timeout):
@@ -67,7 +72,8 @@ def pinned_request(url, method="GET", headers=None, body=None,
                                  resolver=resolver)
     if not ips:
         raise PinnedHttpError(
-            "tidak ada IP terpin untuk host %s; ditolak" % host)
+            "tidak ada IP terpin untuk host %s; ditolak" % host,
+            kind="dns")
 
     connect = connector or _default_connector
     last_err = None
@@ -103,14 +109,15 @@ def pinned_request(url, method="GET", headers=None, body=None,
             raw = resp.read(max_bytes + 1)
             if len(raw) > max_bytes:
                 raise PinnedHttpError(
-                    "respons %s terlalu besar; ditolak" % kind)
+                    "respons %s terlalu besar; ditolak" % kind,
+                    kind="too_large")
             return resp.status, dict(resp.getheaders()), raw
         except ssl.SSLError as err:
             # Sertifikat tidak cocok untuk hostname ini: fail closed,
             # jangan coba IP berikutnya (bisa jadi IP penyerang).
             raise PinnedHttpError(
                 "TLS %s untuk host %s gagal verifikasi: %s; ditolak"
-                % (kind, host, err)) from err
+                % (kind, host, err), kind="tls") from err
         except (OSError, http.client.HTTPException) as err:
             last_err = err
             continue

@@ -39,8 +39,8 @@ class RpcClient:
             raise RpcError(str(err)) from err
         self._dns_checked_at = time.monotonic()
 
-    def _refresh_dns_if_stale(self):
-        if time.monotonic() - self._dns_checked_at \
+    def _refresh_dns(self, force=False):
+        if not force and time.monotonic() - self._dns_checked_at \
                 <= self.DNS_CACHE_SECONDS:
             return
         try:
@@ -50,21 +50,46 @@ class RpcClient:
             raise RpcError(str(err)) from err
         self._dns_checked_at = time.monotonic()
 
+    def _refresh_dns_if_stale(self):
+        self._refresh_dns()
+
+    def _request(self, body):
+        return pinned_request(
+            self.url, method="POST", body=body,
+            headers={"Content-Type": "application/json",
+                     "User-Agent": "fcfs-mint-bot/1.0"},
+            timeout=self.timeout, kind="rpc",
+            pinned_ips=self._pinned_ips or None,
+            max_bytes=MAX_RPC_RESPONSE_BYTES)
+
     def call(self, method: str, params=None):
         self._refresh_dns_if_stale()
         self._id += 1
-        body = json.dumps({"jsonrpc": "2.0", "id": self._id,
+        request_id = self._id
+        body = json.dumps({"jsonrpc": "2.0", "id": request_id,
                            "method": method, "params": params or []}).encode()
         try:
-            status, _headers, raw = pinned_request(
-                self.url, method="POST", body=body,
-                headers={"Content-Type": "application/json",
-                         "User-Agent": "fcfs-mint-bot/1.0"},
-                timeout=self.timeout, kind="rpc",
-                pinned_ips=self._pinned_ips or None,
-                max_bytes=MAX_RPC_RESPONSE_BYTES)
+            status, _headers, raw = self._request(body)
         except PinnedHttpError as err:
-            raise RpcError("RPC tidak terjangkau: %s" % err) from err
+            # IP terpin bisa mati sebelum TTL cache habis. Buang cache,
+            # resolve+validasi ulang, coba SEKALI. TLS/too_large tetap
+            # fail closed: jangan cari jalur lain untuk sertifikat salah.
+            # Retry raw tx yang sama aman (already known/nonce sama);
+            # request baca juga idempoten.
+            if getattr(err, "kind", "connect") != "connect" \
+                    or not self._pinned_ips:
+                raise RpcError("RPC tidak terjangkau: %s" % err) from err
+            old_ips = list(self._pinned_ips)
+            self._pinned_ips = []
+            try:
+                self._refresh_dns(force=True)
+                status, _headers, raw = self._request(body)
+            except (RpcError, PinnedHttpError) as retry_err:
+                if not self._pinned_ips:
+                    self._pinned_ips = old_ips
+                raise RpcError(
+                    "RPC tidak terjangkau sesudah resolve ulang: %s"
+                    % retry_err) from retry_err
         if 300 <= status < 400:
             raise RpcError(
                 "RPC membalas redirect HTTP %d; ditolak "
@@ -77,13 +102,28 @@ class RpcClient:
             raise RpcError("respons RPC bukan JSON valid") from exc
         if not isinstance(payload, dict):
             raise RpcError("respons RPC tidak berbentuk object")
-        if "error" in payload and payload["error"]:
+        if payload.get("jsonrpc") != "2.0":
+            raise RpcError("respons RPC jsonrpc bukan 2.0; ditolak")
+        if payload.get("id") != request_id:
+            raise RpcError(
+                "respons RPC id %r tidak cocok dengan request %d; "
+                "ditolak" % (payload.get("id"), request_id))
+        has_result = "result" in payload
+        has_error = "error" in payload and payload["error"] is not None
+        if has_result == has_error:
+            raise RpcError(
+                "respons RPC wajib tepat satu dari result/error; "
+                "ditolak")
+        if has_error:
             err = payload["error"]
             if isinstance(err, dict):
-                raise RpcError(str(err.get("message", err)),
-                               err.get("code"), err.get("data"))
+                if not isinstance(err.get("message"), str):
+                    raise RpcError("respons RPC error tanpa message; "
+                                   "ditolak")
+                raise RpcError(err["message"], err.get("code"),
+                               err.get("data"))
             raise RpcError(str(err))
-        return payload.get("result")
+        return payload["result"]
 
 def hex_to_int(value) -> int:
     if value is None:

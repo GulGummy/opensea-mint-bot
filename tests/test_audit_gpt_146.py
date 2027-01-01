@@ -37,8 +37,9 @@ class CrosswsBukanWs(unittest.TestCase):
         changelog = (ROOT / "CHANGELOG.md").read_text()
         self.assertIn("## 1.4.6", changelog)
         self.assertIn("crossws", changelog)
-        self.assertEqual((ROOT / "VERSION").read_text().strip(),
-                         "1.4.6")
+        version = tuple(int(x) for x in
+                        (ROOT / "VERSION").read_text().strip().split("."))
+        self.assertGreaterEqual(version, (1, 4, 6))
 
 
 if __name__ == "__main__":
