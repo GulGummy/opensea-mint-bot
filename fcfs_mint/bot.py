@@ -126,7 +126,8 @@ class MintBot:
         check_calldata_safety(data, value, self.cfg.max_value_wei)
         priority, max_fee = self.fees(bump)
         try:
-            check_total_fee_cap(self.cfg, gas_limit, max_fee)
+            check_total_fee_cap(self.cfg, gas_limit, max_fee,
+                                value_wei=value)
         except GasError as err:
             raise MintError(str(err)) from err
         return sign_eip1559(self.key, self.cfg.chain_id, nonce, priority,
@@ -146,14 +147,21 @@ class MintBot:
             % (function, data[:4].hex() if len(data) >= 4 else "-"),
             "  value %d wei (cap max_value_wei %d wei)"
             % (value, cfg.max_value_wei),
-            "  gas_limit %d, maxFeePerGas %d wei (cap per-gas %s)"
+            "  gas_limit %d, maxFeePerGas %d wei (batas awal %s, "
+            "flex %s%%, batas efektif %s)"
             % (gas_limit, max_fee,
                ("%d wei" % cfg.max_fee_per_gas_wei)
+               if cfg.max_fee_per_gas_wei else "tidak diisi",
+               getattr(cfg, "fee_flex_percent", 0),
+               ("%d wei" % cfg.effective_max_fee_per_gas_wei())
                if cfg.max_fee_per_gas_wei else "tidak diisi"),
-            "  total fee terburuk %d wei (cap max_total_fee_wei %d wei)"
+            "  total fee terburuk %d wei (cap keras "
+            "max_total_fee_wei %d wei)"
             % (total_fee, cfg.max_total_fee_wei),
-            "  pengeluaran terburuk value+fee %d wei"
-            % (value + total_fee),
+            "  pengeluaran terburuk value+fee %d wei (cap keras "
+            "total mint+gas %d wei)"
+            % (value + total_fee,
+               cfg.effective_max_total_cost_wei()),
         ]
         if cfg.mode == "seadrop":
             lines.append(
@@ -165,6 +173,11 @@ class MintBot:
     # --- eksekusi ------------------------------------------------------
     def run(self, dry_run=False, skip_simulation_before_open=False):
         cfg = self.cfg
+        if not cfg.chain_id or not cfg.rpc_url:
+            raise MintError(
+                "chain target belum di-resolve dari link/API "
+                "(chain_id/rpc_url kosong); resolve dulu, bot tidak "
+                "menebak chain")
         chain = hex_to_int(self.rpc.call("eth_chainId", []))
         if chain != cfg.chain_id:
             raise MintError("chain_id RPC %d != config %d; berhenti"
@@ -189,7 +202,8 @@ class MintBot:
                                        max_fee):
             self.log(line)
         try:
-            check_total_fee_cap(cfg, gas_limit, max_fee)
+            check_total_fee_cap(cfg, gas_limit, max_fee,
+                                value_wei=value)
         except GasError as err:
             if not dry_run:
                 raise MintError(str(err)) from err

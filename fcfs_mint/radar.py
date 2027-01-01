@@ -15,8 +15,16 @@ gerbang sebelum satu transaksi pun dibuat:
   tidak cocok ditolak;
 - SeaDrop + fee recipient hanya alamat resmi dikenal (tidak ada
   flag unverified di radar);
+- chain mengikuti drop target dari API (chains config bawaan
+  "all" = semua chain SeaDrop resmi dikenal; owner boleh
+  mempersempit daftar chain yang dipantau), SeaDrop resmi chain
+  itu yang divalidasi on-chain;
 - total terburuk harga mint + gas <= cap USD config (bawaan $3),
-  ditegakkan lagi oleh cap value + cap total fee MintBot;
+  ditegakkan lagi oleh cap value + cap total fee + cap total
+  mint+gas MintBot. Batas fee awal (initial_max_fee_usd, mis.
+  $0,10) boleh naik sesuai fee_flex_percent (bawaan 100% = maks
+  $0,20) supaya gwei lebih besar, tetapi tidak pernah melewati
+  sisa ruang cap total mint+gas;
 - state persisten + lock proses: drop yang sudah diklaim/dimint
   tidak dimint ulang sesudah restart; klaim basi yang hasil tx-nya
   tidak diketahui TIDAK dicoba ulang otomatis (anti dobel);
@@ -56,8 +64,9 @@ from .config import (ALLOWED_OPENSEA_API_KEY_ENVS,
 from .hide import load_api_key
 from .keys import load_private_key
 from .notify import notify_result
-from .pinned_http import PinnedHttpError, pinned_request
-from .quick import CHAINS
+from .pinned_http import (PinnedHttpError, network_mode_note,
+                          pinned_request)
+from .chains import CHAINS, normalize_chain_name
 from .rpc import RpcClient
 from .seadrop import (KNOWN_FEE_RECIPIENTS, KNOWN_SEADROP_BY_CHAIN_ID,
                       get_mint_stats, probe_drop)
@@ -88,8 +97,10 @@ def _decimal(value, label):
 
 @dataclass
 class RadarConfig:
-    chains: list = field(default_factory=lambda: ["base", "ink",
-                                                  "ethereum"])
+    # Chain fleksibel mengikuti drop target API. Bawaan ["all"] =
+    # semua chain mainnet yang SeaDrop resminya dikenal bot; owner
+    # boleh mempersempit, mis. ["base", "ink", "ethereum"].
+    chains: list = field(default_factory=lambda: ["all"])
     rpc_urls: dict = field(default_factory=dict)
     poll_interval_seconds: float = 60.0
     drop_types: list = field(default_factory=lambda: list(_DROP_TYPES))
@@ -102,6 +113,13 @@ class RadarConfig:
     quantity: int = 1
     # Cap total per transaksi: harga mint + gas terburuk, USD.
     max_total_usd: str = "3"
+    # Batas AWAL fee/gas per transaksi, USD (mis. "0.10"). Kosong =
+    # batas awal diturunkan separuh sisa ruang cap total, sehingga
+    # flex 100% tepat mencapai sisa ruang itu. Fee boleh naik
+    # sampai initial * (1 + fee_flex_percent/100), tetapi tidak
+    # pernah melewati sisa ruang cap total mint+gas.
+    initial_max_fee_usd: str = ""
+    fee_flex_percent: float = 100.0
     # Harga native token per chain dalam USD, diisi operator dan
     # wajib diperbarui. Chain tanpa harga = auto-mint ditolak
     # (fail closed), bukan ditebak.
@@ -151,6 +169,13 @@ class RadarConfig:
     def daily_cap_usd(self):
         return _decimal(self.max_daily_usd, "max_daily_usd")
 
+    @property
+    def initial_fee_usd(self):
+        if self.initial_max_fee_usd in ("", None):
+            return None
+        return _decimal(self.initial_max_fee_usd,
+                        "initial_max_fee_usd")
+
     def validate(self):
         if self.opensea_api_key_env not in ALLOWED_OPENSEA_API_KEY_ENVS:
             raise SafetyError(
@@ -163,21 +188,34 @@ class RadarConfig:
                 % (self.webhook_url_env,
                    sorted(ALLOWED_WEBHOOK_URL_ENVS)))
         if not isinstance(self.chains, list) or not self.chains:
-            raise RadarError("chains wajib daftar tidak kosong")
-        self.chains = [str(c).strip().lower() for c in self.chains]
-        unknown = [c for c in self.chains if c not in CHAINS]
+            raise RadarError(
+                "chains wajib daftar tidak kosong ([\"all\"] = "
+                "semua chain SeaDrop resmi dikenal, mengikuti drop "
+                "target API)")
+        raw_chains = [normalize_chain_name(c) for c in self.chains]
+        if "all" in raw_chains:
+            expanded = [name for name, (cid, _rpc) in CHAINS.items()
+                        if cid in KNOWN_SEADROP_BY_CHAIN_ID
+                        and not name.endswith("sepolia")]
+            raw_chains = expanded + [c for c in raw_chains
+                                     if c != "all"]
+        unknown = [c for c in raw_chains if c not in CHAINS]
         if unknown:
-            raise RadarError("chain tidak dikenal %s; pilihan %s"
-                             % (unknown, sorted(CHAINS)))
-        if len(set(self.chains)) != len(self.chains):
-            raise RadarError("chains tidak boleh duplikat")
+            raise RadarError("chain tidak dikenal %s; pilihan %s "
+                             "atau \"all\"" % (unknown, sorted(CHAINS)))
+        # Urutan registry dipertahankan, duplikat alias dibuang.
+        self.chains = [c for c in CHAINS if c in set(raw_chains)]
         if not isinstance(self.rpc_urls, dict):
             raise RadarError("rpc_urls harus object chain->url")
+        rpc_urls = {}
         for chain, url in self.rpc_urls.items():
-            if chain not in CHAINS:
+            name = normalize_chain_name(chain)
+            if name not in CHAINS:
                 raise RadarError("rpc_urls chain tidak dikenal: %r"
                                  % chain)
             validate_url(url, "rpc")
+            rpc_urls[name] = url
+        self.rpc_urls = rpc_urls
         if not isinstance(self.drop_types, list) or not self.drop_types \
                 or any(t not in _DROP_TYPES for t in self.drop_types):
             raise RadarError("drop_types hanya boleh %s"
@@ -214,12 +252,25 @@ class RadarConfig:
                              "max_total_usd")
         if not isinstance(self.native_usd_prices, dict):
             raise RadarError("native_usd_prices harus object chain->USD")
+        native_prices = {}
         for chain, price in self.native_usd_prices.items():
-            if chain not in CHAINS:
+            name = normalize_chain_name(chain)
+            if name not in CHAINS:
                 raise RadarError("native_usd_prices chain tidak "
                                  "dikenal: %r" % chain)
             if _decimal(price, "native_usd_prices.%s" % chain) <= 0:
                 raise RadarError("harga native %s harus > 0" % chain)
+            native_prices[name] = price
+        self.native_usd_prices = native_prices
+        if isinstance(self.fee_flex_percent, bool) or not isinstance(
+                self.fee_flex_percent, (int, float)) \
+                or not 0 <= self.fee_flex_percent <= 100:
+            raise RadarError(
+                "fee_flex_percent harus 0-100 (100 = batas fee "
+                "boleh naik maks 2x batas awal; cap total keras)")
+        if self.initial_fee_usd is not None \
+                and self.initial_fee_usd <= 0:
+            raise RadarError("initial_max_fee_usd harus > 0 bila diisi")
         if not 0 <= self.price_safety_margin_percent < 50:
             raise RadarError("price_safety_margin_percent harus 0-<50")
         if not 0 <= self.min_owner_ratio <= 1:
@@ -533,7 +584,12 @@ class NftRadar:
 
     def _default_rpc(self, chain):
         _cid, default_url = CHAINS[chain]
-        return RpcClient(self.cfg.rpc_urls.get(chain) or default_url)
+        url = self.cfg.rpc_urls.get(chain) or default_url
+        if not url:
+            raise RadarError(
+                "RPC chain %s belum diisi operator (tidak ada RPC "
+                "publik bawaan); isi rpc_urls.%s" % (chain, chain))
+        return RpcClient(url)
 
     def stop(self):
         self._stop = True
@@ -604,11 +660,11 @@ class NftRadar:
         reasons = []
         if slug in cfg.denylist_slugs:
             return None, ["slug di denylist"]
-        chain = str(_get(detail, "chain", "chain_slug",
-                         default="") or "").lower()
+        chain = normalize_chain_name(
+            _get(detail, "chain", "chain_slug", default=""))
         if not chain:
             contracts = collection.get("contracts") or []
-            chains = [str(c.get("chain") or "").lower()
+            chains = [normalize_chain_name(c.get("chain"))
                       for c in contracts if isinstance(c, dict)]
             chains = [c for c in chains if c in cfg.chains]
             chain = chains[0] if len(set(chains)) == 1 else ""
@@ -617,11 +673,14 @@ class NftRadar:
         chain_id = CHAINS[chain][0]
         if chain_id not in KNOWN_SEADROP_BY_CHAIN_ID:
             return None, ["SeaDrop resmi chain %s belum dikenal" % chain]
+        if not cfg.rpc_urls.get(chain) and not CHAINS[chain][1]:
+            return None, ["RPC chain %s belum diisi operator "
+                          "(rpc_urls.%s)" % (chain, chain)]
         contract = _get(detail, "contract_address", "contract",
                         "address")
         deployments = [c for c in (collection.get("contracts") or [])
                        if isinstance(c, dict)
-                       and str(c.get("chain") or "").lower() == chain
+                       and normalize_chain_name(c.get("chain")) == chain
                        and _ADDR_RE.match(c.get("address") or "")]
         if len(deployments) != 1:
             return None, ["deployment kontrak chain %s tidak tepat "
@@ -845,23 +904,47 @@ class NftRadar:
                              "$%s (cap $%s, margin harga %s%%)"
                              % (cfg.effective_cap_usd, cfg.cap_usd,
                                 cfg.price_safety_margin_percent))
-        max_total_fee = cap_native_wei - value
-        if max_total_fee <= 0:
+        fee_room_wei = cap_native_wei - value
+        if fee_room_wei <= 0:
             raise RadarError("tidak ada ruang gas di dalam cap "
                              "efektif $%s" % cfg.effective_cap_usd)
-        max_fee_per_gas = max_total_fee // cfg.gas_limit
+        # Batas fee awal -> efektif flex, dipotong sisa ruang cap
+        # total mint+gas. Contoh: awal $0,10 flex 100% boleh
+        # $0,20 hanya bila mint+$0,20 masih <= cap total; bila sisa
+        # ruang cuma $0,10, efektif tetap $0,10.
+        if cfg.initial_fee_usd is not None:
+            initial_fee_wei = int(
+                cfg.initial_fee_usd / price_usd * Decimal(10 ** 18))
+        else:
+            initial_fee_wei = fee_room_wei // 2
+        if initial_fee_wei <= 0:
+            raise RadarError("batas awal fee hasil konversi nol")
+        flex_multiplier = (Decimal(100)
+                           + Decimal(str(cfg.fee_flex_percent))) \
+            / Decimal(100)
+        effective_fee_wei = int(Decimal(initial_fee_wei)
+                                * flex_multiplier)
+        max_total_fee = min(fee_room_wei, effective_fee_wei)
+        max_fee_per_gas = initial_fee_wei // cfg.gas_limit
         if max_fee_per_gas <= 0:
-            raise RadarError("cap gas per-gas hasil bagi nol")
+            raise RadarError("batas awal fee per-gas hasil bagi nol")
         _cid, default_rpc = CHAINS[chain]
+        rpc_url = cfg.rpc_urls.get(chain) or default_rpc
+        if not rpc_url:
+            raise RadarError(
+                "RPC chain %s belum diisi operator (rpc_urls.%s)"
+                % (chain, chain))
         mint_cfg = Config(
-            rpc_url=cfg.rpc_urls.get(chain) or default_rpc,
+            rpc_url=rpc_url,
             chain_id=plan["chain_id"], mode="seadrop",
             contract=plan["contract"], collection_slug=plan["slug"],
             quantity=cfg.quantity,
             max_value_wei=value,
             gas_limit=cfg.gas_limit,
             max_fee_per_gas_wei=max_fee_per_gas,
+            fee_flex_percent=cfg.fee_flex_percent,
             max_total_fee_wei=max_total_fee,
+            max_total_cost_wei=cap_native_wei,
             seadrop_contract=KNOWN_SEADROP_BY_CHAIN_ID[plan["chain_id"]],
             fee_recipient=sorted(KNOWN_FEE_RECIPIENTS)[0],
             opensea_api_key_env=cfg.opensea_api_key_env,
@@ -965,9 +1048,18 @@ class NftRadar:
             estimated = bot.estimate_gas(_to, _data, value)
             if estimated < mint_cfg.gas_limit:
                 mint_cfg.gas_limit = estimated
-                mint_cfg.max_total_fee_wei = cap_native - value
-                mint_cfg.max_fee_per_gas_wei = \
-                    mint_cfg.max_total_fee_wei // mint_cfg.gas_limit
+                if cfg.initial_fee_usd is None:
+                    # Tanpa batas fee awal eksplisit: batas awal
+                    # diturunkan separuh sisa ruang cap total pada
+                    # gas_limit hasil estimasi, flex mencapai sisa
+                    # ruang itu dan tidak lebih.
+                    mint_cfg.max_total_fee_wei = cap_native - value
+                    mint_cfg.max_fee_per_gas_wei = (
+                        mint_cfg.max_total_fee_wei // 2
+                        // mint_cfg.gas_limit)
+                # Dengan batas fee awal eksplisit, batas awal gwei
+                # dan cap total fee efektif tidak diperlebar hanya
+                # karena estimasi gas lebih kecil.
         _priority, max_fee = bot.fees()
         worst_native = value + mint_cfg.gas_limit * max_fee
         if worst_native > cap_native:
@@ -1213,8 +1305,15 @@ class NftRadar:
                     failures = 0
                 except Exception as err:
                     failures += 1
+                    if max_rounds == 1:
+                        # Mode --once (uji install/dry-run): gagal
+                        # wajib kelihatan sebagai gagal + sebab
+                        # penuh berisi langkah perbaikan, bukan
+                        # exit 0 diam-diam.
+                        raise RadarError(
+                            "ronde radar gagal: %s" % err) from err
                     self.log("radar ronde gagal (%s); retry backoff"
-                             % str(err)[:300])
+                             % str(err)[:1000])
                 rounds += 1
                 if max_rounds and rounds >= max_rounds:
                     break
@@ -1279,6 +1378,7 @@ def main(argv=None, api=None, rpc_factory=None, now=time.time,
     if args.broadcast and not args.yes:
         print("berhenti: --broadcast butuh --yes", file=sys.stderr)
         return 2
+    real_api = api is None
     try:
         cfg = load_radar_config(args.config)
         if args.state_file:
@@ -1308,12 +1408,20 @@ def main(argv=None, api=None, rpc_factory=None, now=time.time,
                      private_key=private_key, now=now, sleep=sleep,
                      broadcast=args.broadcast and not args.dry_run,
                      dry_run=args.dry_run, verbose=args.verbose)
-    print("NFT Radar: chain %s, quantity %d, cap total $%s/tx, "
-          "maks %d mint/hari, auto_mint %s, wallet %s"
-          % (",".join(cfg.chains), cfg.quantity, cfg.cap_usd,
-             cfg.max_mints_per_day,
+    print("NFT Radar: %d chain dipantau (mengikuti drop target "
+          "API), quantity %d, cap total $%s/tx, batas fee awal %s "
+          "flex %s%%, maks %d mint/hari, auto_mint %s, wallet %s"
+          % (len(cfg.chains), cfg.quantity, cfg.cap_usd,
+             ("$%s" % cfg.initial_fee_usd)
+             if cfg.initial_fee_usd is not None else "separuh sisa cap",
+             cfg.fee_flex_percent, cfg.max_mints_per_day,
              "NYALA" if args.broadcast and not args.dry_run else "mati",
              radar.sender or "(tanpa key)"))
+    if real_api:
+        # Probe DNS saja (tidak konek, nilai proxy tidak dicetak):
+        # VM fake-IP + proxy env terdeteksi otomatis, gagal probe
+        # disebut + langkah perbaikannya di depan.
+        print(network_mode_note(API_BASE, kind="opensea-api"))
     stop_event = threading.Event()
     watchdog = threading.Thread(target=_watchdog_thread,
                                 args=(stop_event,), daemon=True)

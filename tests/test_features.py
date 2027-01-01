@@ -67,14 +67,16 @@ class GasAuto(unittest.TestCase):
         self.assertEqual(max_fee, 24 * GWEI)
 
     def test_cap_clamps_max_fee(self):
-        cfg = generic_cfg(max_fee_per_gas_wei=15 * GWEI)
+        cfg = generic_cfg(max_fee_per_gas_wei=15 * GWEI,
+                          fee_flex_percent=0)
         priority, max_fee = estimate_fees(
             GasMock(fee_history=fee_history()), cfg)
         self.assertEqual(max_fee, 15 * GWEI)
         self.assertLessEqual(priority, 15 * GWEI)
 
     def test_base_fee_over_cap_stops(self):
-        cfg = generic_cfg(max_fee_per_gas_wei=5 * GWEI)
+        cfg = generic_cfg(max_fee_per_gas_wei=5 * GWEI,
+                          fee_flex_percent=0)
         with self.assertRaises(GasError):
             estimate_fees(GasMock(fee_history=fee_history()), cfg)
 
@@ -85,7 +87,8 @@ class GasAuto(unittest.TestCase):
         p2, m2 = estimate_fees(rpc, cfg, bump=1.25, previous=(p1, m1))
         self.assertGreaterEqual(p2, int(p1 * 1.125))
         self.assertGreaterEqual(m2, int(m1 * 1.125))
-        tight = generic_cfg(max_fee_per_gas_wei=m1)
+        tight = generic_cfg(max_fee_per_gas_wei=m1,
+                            fee_flex_percent=0)
         with self.assertRaises(GasError):
             estimate_fees(rpc, tight, bump=1.25, previous=(p1, m1))
 

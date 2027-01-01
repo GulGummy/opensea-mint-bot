@@ -5,14 +5,19 @@ Urutan sumber estimasi:
 2. baseFeePerGas blok terakhir + eth_maxPriorityFeePerGas
 3. eth_gasPrice (chain lama / RPC terbatas) sebagai maxFee sekaligus
 
-Cap: max_fee_per_gas_wei di config adalah batas keras per gas, dan
-max_total_fee_wei adalah batas keras TOTAL fee
-(gas_limit * maxFeePerGas), wajib > 0 untuk broadcast. Fee hasil
-estimasi tidak pernah melewati cap per-gas; kalau base fee jaringan
-saja sudah di atas cap, bot berhenti. RPC yang berbohong dengan fee
+Cap: max_fee_per_gas_wei di config adalah batas AWAL fee per gas.
+Fee fleksibel fee_flex_percent (bawaan 100%) mengizinkan batas
+fee/gwei naik sampai maks 2x batas awal, supaya gwei bisa lebih
+besar saat FCFS/speed-up. Yang TIDAK ikut naik: max_total_fee_wei
+(cap keras TOTAL fee gas_limit * maxFeePerGas, wajib > 0 untuk
+broadcast) dan cap total mint+gas (max_total_cost_wei, atau turunan
+max_value_wei + max_total_fee_wei). Fee hasil estimasi tidak pernah
+melewati batas efektif 2x; kalau base fee jaringan saja sudah di
+atas batas efektif, bot berhenti. RPC yang berbohong dengan fee
 atau estimasi gas raksasa tertangkap cap total sebelum sign
 (check_total_fee_cap dipanggil bot tepat sebelum menandatangani,
-termasuk speed-up). Speed-up (bump) juga tidak melewati cap.
+termasuk speed-up). Speed-up (bump) juga tidak melewati batas
+efektif maupun cap total.
 """
 from .rpc import RpcError, hex_to_int
 
@@ -21,12 +26,23 @@ class GasError(ValueError):
     pass
 
 
-def check_total_fee_cap(cfg, gas_limit: int, max_fee_per_gas: int) -> int:
-    """Tegakkan cap total fee sebelum sign. Return total fee terburuk.
+def effective_fee_cap(cfg) -> int:
+    """Batas fee per gas sesudah flex (0 = tanpa cap per-gas)."""
+    fn = getattr(cfg, "effective_max_fee_per_gas_wei", None)
+    if callable(fn):
+        return fn()
+    return getattr(cfg, "max_fee_per_gas_wei", 0) or 0
 
-    gas_limit * maxFeePerGas wajib <= max_total_fee_wei, dan cap wajib
-    > 0. Ini yang menolak RPC berbohong fee/gas raksasa walau cap
-    per-gas kosong."""
+
+def check_total_fee_cap(cfg, gas_limit: int, max_fee_per_gas: int,
+                        value_wei: int = 0) -> int:
+    """Tegakkan cap total fee + cap mint+gas sebelum sign.
+
+    Return total fee terburuk. gas_limit * maxFeePerGas wajib
+    <= max_total_fee_wei (cap wajib > 0), dan value_wei + total fee
+    wajib <= cap total mint+gas. Fee fleksibel 2x tidak pernah
+    melonggarkan dua cap total ini. Ini yang menolak RPC berbohong
+    fee/gas raksasa walau cap per-gas kosong."""
     cap = getattr(cfg, "max_total_fee_wei", 0)
     if not cap or cap <= 0:
         raise GasError(
@@ -42,7 +58,17 @@ def check_total_fee_cap(cfg, gas_limit: int, max_fee_per_gas: int) -> int:
         raise GasError(
             "total fee terburuk gas_limit %d * maxFeePerGas %d wei = "
             "%d wei melebihi cap max_total_fee_wei %d wei; ditolak "
-            "sebelum sign" % (gas_limit, max_fee_per_gas, total, cap))
+            "sebelum sign (fee fleksibel tidak menaikkan cap total)"
+            % (gas_limit, max_fee_per_gas, total, cap))
+    total_cap_fn = getattr(cfg, "effective_max_total_cost_wei", None)
+    total_cost_cap = total_cap_fn() if callable(total_cap_fn) else 0
+    if total_cost_cap and value_wei + total > total_cost_cap:
+        raise GasError(
+            "total mint+gas terburuk value %d + fee %d = %d wei "
+            "melebihi cap total mint+gas %d wei; ditolak sebelum "
+            "sign (fee fleksibel 2x tetap tidak boleh melewati cap "
+            "total)" % (value_wei, total, value_wei + total,
+                        total_cost_cap))
     return total
 
 
@@ -99,12 +125,16 @@ def estimate_fees(rpc, cfg, bump: float = 1.0, previous=None):
     if max_fee < priority:
         max_fee = priority
 
-    cap = cfg.max_fee_per_gas_wei
+    initial_cap = cfg.max_fee_per_gas_wei
+    cap = effective_fee_cap(cfg)
     if cap:
         if base_fee > cap:
             raise GasError(
-                "base fee jaringan %d wei sudah di atas cap "
-                "max_fee_per_gas_wei %d wei; berhenti" % (base_fee, cap))
+                "base fee jaringan %d wei sudah di atas batas fee "
+                "efektif %d wei (batas awal max_fee_per_gas_wei %d "
+                "wei + flex %s%%); berhenti"
+                % (base_fee, cap, initial_cap,
+                   getattr(cfg, "fee_flex_percent", 0)))
         if max_fee > cap:
             max_fee = cap
         if priority > cap:
@@ -119,8 +149,11 @@ def estimate_fees(rpc, cfg, bump: float = 1.0, previous=None):
             max_fee = need_max
         if cap and (max_fee > cap or priority > cap):
             raise GasError(
-                "speed-up butuh fee di atas cap max_fee_per_gas_wei "
-                "(%d wei); berhenti, tx lama masih pending" % cap)
+                "speed-up butuh fee di atas batas fee efektif "
+                "%d wei (batas awal %d wei + flex %s%%); berhenti, "
+                "tx lama masih pending"
+                % (cap, initial_cap,
+                   getattr(cfg, "fee_flex_percent", 0)))
         if max_fee < priority:
             max_fee = priority
     return priority, max_fee

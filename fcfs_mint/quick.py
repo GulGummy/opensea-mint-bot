@@ -17,91 +17,101 @@ import sys
 
 from .abi import selector
 from .bot import MintBot, MintError
+from .chains import CHAINS, ChainError, normalize_chain_name
+from .chains import parse_opensea_link as _parse_link_registry
+from .chains import resolve_chain as _resolve_chain_registry
 from .config import DEFAULT_MAX_TOTAL_FEE_WEI, Config, SafetyError
 from .keys import load_private_key
 from .preflight import run_preflight
 from .rpc import RpcClient, RpcError
-from .seadrop import SeaDropError, normalize_collection_input, probe_drop
+from .seadrop import (KNOWN_SEADROP_BY_CHAIN_ID, SeaDropError,
+                      normalize_collection_input, probe_drop,
+                      resolve_config_target)
 from .secp256k1 import private_to_address
 
-# chain dikenal: nama -> (chain_id, RPC publik bawaan)
-CHAINS = {
-    "ethereum": (1, "https://ethereum-rpc.publicnode.com"),
-    "base": (8453, "https://mainnet.base.org"),
-    "ink": (57073, "https://rpc-gel.inkonchain.com"),
-    "polygon": (137, "https://polygon-rpc.com"),
-    "arbitrum": (42161, "https://arb1.arbitrum.io/rpc"),
-    "optimism": (10, "https://mainnet.optimism.io"),
-    "zora": (7777777, "https://rpc.zora.energy"),
-    "blast": (81457, "https://rpc.blast.io"),
-    "sepolia": (11155111, "https://ethereum-sepolia-rpc.publicnode.com"),
-    "ink-sepolia": (763373, "https://rpc-gel-sepolia.inkonchain.com"),
-}
 _ADDR_RE = re.compile(r"^0x[0-9a-fA-F]{40}$")
 
 
 def parse_opensea_link(link: str) -> dict:
-    """Link OpenSea -> {slug, chain, contract, token_id} (yang ketemu)."""
-    text = (link or "").strip()
-    out = {"slug": "", "chain": "", "contract": "", "token_id": ""}
-    if _ADDR_RE.match(text):
-        out["contract"] = text
-        return out
-    m = re.search(r"opensea\.io/collection/([A-Za-z0-9_-]+)", text)
-    if m:
-        out["slug"] = m.group(1)
-    m = re.search(r"opensea\.io/(?:assets|item)/([a-z0-9_-]+)/"
-                  r"(0x[0-9a-fA-F]{40})(?:/(\d+))?", text)
-    if m:
-        out["chain"] = m.group(1)
-        out["contract"] = m.group(2)
-        out["token_id"] = m.group(3) or ""
-    if not out["slug"] and not out["contract"]:
-        # Slug polos wajib pola aman; '../' dsb ditolak keras di sini.
-        out["slug"] = normalize_collection_input(text)
-    return out
+    """Link OpenSea -> {slug, chain, contract, token_id} (yang ketemu).
+
+    Slug polos tidak valid ditolak sebagai SafetyError (kompatibel
+    pemanggil lama); link koleksi hanya membawa slug, chain-nya
+    di-resolve dari API, tidak ditebak."""
+    try:
+        return _parse_link_registry(link)
+    except ChainError as err:
+        # Slug polos: normalisasi lama memberi pesan pola aman.
+        try:
+            slug = normalize_collection_input((link or "").strip())
+        except SafetyError:
+            raise SafetyError(str(err)) from err
+        if _ADDR_RE.match(slug):
+            return {"slug": "", "chain": "", "contract": slug,
+                    "token_id": ""}
+        return {"slug": slug, "chain": "", "contract": "",
+                "token_id": ""}
 
 
 def resolve_chain(name_or_id, rpc_url=""):
     """Nama chain / chain_id -> (chain_id, rpc_url)."""
-    key = str(name_or_id or "").strip().lower()
-    if key in CHAINS:
-        cid, rpc = CHAINS[key]
-        return cid, rpc_url or rpc
-    if key.isdigit():
-        cid = int(key)
-        for known_id, rpc in CHAINS.values():
-            if known_id == cid:
-                return cid, rpc_url or rpc
-        if rpc_url:
-            return cid, rpc_url
-        raise SeaDropError("chain_id %d tidak dikenal, isi --rpc-url" % cid)
-    raise SeaDropError("chain %r tidak dikenal; pilihan: %s"
-                       % (name_or_id, ", ".join(sorted(CHAINS))))
+    try:
+        return _resolve_chain_registry(name_or_id, rpc_url)
+    except ChainError as err:
+        raise SeaDropError(str(err)) from err
 
 
 def build_config(parsed, chain_name, contract, rpc_url, quantity,
                  max_value_wei, max_fee_per_gas_wei,
-                 max_total_fee_wei=None):
+                 max_total_fee_wei=None, fee_flex_percent=100.0,
+                 max_total_cost_wei=0, fetcher=None):
+    """Config SeaDrop dari link target: chain mengikuti link/API.
+
+    - Link item/assets: chain+kontrak dari link.
+    - Link/slug koleksi: deployment chain+kontrak di-resolve dari
+      OpenSea API (butuh API key/fetcher), dipersempit --chain/
+      --contract eksplisit bila diisi. Tidak ada chain bawaan:
+      tanpa sumber chain yang jelas, berhenti.
+    - max_fee_per_gas_wei = batas AWAL fee/gwei; fee_flex_percent
+      (bawaan 100) mengizinkan naik maks 2x. Cap total fee dan cap
+      total mint+gas tetap keras.
+    """
     if max_value_wei is None or max_value_wei < 0:
         raise SafetyError("cap harga wajib: isi --max-value-wei "
                           "(0 untuk free mint)")
     if not max_fee_per_gas_wei or max_fee_per_gas_wei <= 0:
-        raise SafetyError("cap gas wajib: isi --max-fee-gwei")
+        raise SafetyError("batas awal fee wajib: isi --max-fee-gwei")
     if max_total_fee_wei is None:
         max_total_fee_wei = DEFAULT_MAX_TOTAL_FEE_WEI
     if max_total_fee_wei <= 0:
         raise SafetyError("cap total fee wajib > 0: isi "
                           "--max-total-fee-wei")
-    chain_id, rpc = resolve_chain(chain_name or parsed.get("chain")
-                                  or "ethereum", rpc_url)
+    parsed = dict(parsed or {})
+    want_chain = normalize_chain_name(chain_name or parsed.get("chain"))
+    want_contract = contract or parsed.get("contract", "")
+    slug = parsed.get("slug", "")
+    # Config sementara chain otomatis; resolve_config_target yang
+    # mengisi chain_id/rpc/kontrak/SeaDrop resmi chain target.
     cfg = Config(
-        rpc_url=rpc, chain_id=chain_id, mode="seadrop",
-        contract=contract or parsed.get("contract", ""),
-        collection_slug=parsed.get("slug", ""), quantity=quantity,
-        max_value_wei=max_value_wei,
+        rpc_url=rpc_url, chain_id=0, mode="seadrop",
+        contract=want_contract, collection_slug=slug,
+        quantity=quantity, max_value_wei=max_value_wei,
         max_fee_per_gas_wei=max_fee_per_gas_wei,
-        max_total_fee_wei=max_total_fee_wei)
+        fee_flex_percent=fee_flex_percent,
+        max_total_fee_wei=max_total_fee_wei,
+        max_total_cost_wei=max_total_cost_wei or 0)
+    if slug or want_chain:
+        resolve_config_target(cfg, fetcher=fetcher, chain=want_chain,
+                              contract=want_contract, rpc_url=rpc_url)
+    elif want_contract:
+        raise SeaDropError(
+            "alamat kontrak polos tidak membawa chain; tempel link "
+            "item OpenSea (chain+kontrak), link/slug koleksi + API "
+            "key (chain dari API), atau isi --chain eksplisit")
+    else:
+        raise SeaDropError(
+            "target mint kosong: tempel link OpenSea atau slug "
+            "koleksi; chain di-resolve dari link/API, tidak ditebak")
     return cfg.validate()
 
 
@@ -115,11 +125,20 @@ def plan_summary(cfg, probe):
         "harga_per_item_wei": drop["mint_price_wei"],
         "total_harga_wei": drop["mint_price_wei"] * cfg.quantity,
         "cap_harga_wei": cfg.max_value_wei,
+        "batas_awal_fee_gwei": cfg.max_fee_per_gas_wei / 1e9,
         "cap_fee_gwei": cfg.max_fee_per_gas_wei / 1e9,
         "cap_fee_per_gas_wei": cfg.max_fee_per_gas_wei,
+        "fee_flex_percent": cfg.fee_flex_percent,
+        "batas_efektif_fee_gwei":
+            cfg.effective_max_fee_per_gas_wei() / 1e9,
+        "batas_efektif_fee_per_gas_wei":
+            cfg.effective_max_fee_per_gas_wei(),
         "cap_total_fee_wei": cfg.max_total_fee_wei,
-        "pengeluaran_terburuk_wei": drop["mint_price_wei"]
-        * cfg.quantity + cfg.max_total_fee_wei,
+        "cap_total_mint_gas_wei": cfg.effective_max_total_cost_wei(),
+        "pengeluaran_terburuk_wei": min(
+            drop["mint_price_wei"] * cfg.quantity
+            + cfg.max_total_fee_wei,
+            cfg.effective_max_total_cost_wei()),
         "kontrak_tujuan_seadrop": cfg.seadrop_contract,
         "seadrop_dikenal": probe.get("seadrop_known"),
         "fee_recipient": cfg.fee_recipient,
@@ -145,16 +164,28 @@ def main(argv=None, rpc_factory=None, fetcher=None) -> int:
     p.add_argument("--contract", default="",
                    help="alamat kontrak NFT (wajib tanpa API key)")
     p.add_argument("--chain", default="",
-                   help="nama chain: %s" % ", ".join(sorted(CHAINS)))
+                   help="chain eksplisit hanya untuk mempersempit "
+                        "deployment multi-chain / kontrak polos; "
+                        "bawaan mengikuti link/API target. Pilihan: "
+                        "%s" % ", ".join(sorted(CHAINS)))
     p.add_argument("--rpc-url", default="")
     p.add_argument("--quantity", type=int, default=1)
     p.add_argument("--max-value-wei", type=int, default=None,
                    help="cap total harga wei (wajib; 0 = free mint saja)")
     p.add_argument("--max-fee-gwei", type=float, default=0,
-                   help="cap fee per gas dalam gwei (wajib)")
+                   help="batas AWAL fee per gas dalam gwei (wajib); "
+                        "boleh naik sesuai --fee-flex-percent")
+    p.add_argument("--fee-flex-percent", type=float, default=100.0,
+                   help="fee fleksibel: batas fee/gwei boleh naik "
+                        "sampai persen ini di atas batas awal "
+                        "(bawaan 100 = maks 2x; cap total mint+gas "
+                        "tetap keras)")
     p.add_argument("--max-total-fee-wei", type=int, default=None,
-                   help="cap total fee wei gas_limit*maxFeePerGas "
-                        "(bawaan 0,01 ETH)")
+                   help="cap keras total fee wei "
+                        "gas_limit*maxFeePerGas (bawaan 0,01 ETH)")
+    p.add_argument("--max-total-cost-wei", type=int, default=0,
+                   help="cap keras total mint+gas wei (0 = cap "
+                        "harga + cap total fee)")
     p.add_argument("--address", default="",
                    help="alamat wallet untuk cek saldo (tanpa key)")
     p.add_argument("--key-file", default="",
@@ -181,7 +212,10 @@ def main(argv=None, rpc_factory=None, fetcher=None) -> int:
                            args.rpc_url, args.quantity,
                            args.max_value_wei,
                            int(args.max_fee_gwei * 1e9),
-                           max_total_fee_wei=args.max_total_fee_wei)
+                           max_total_fee_wei=args.max_total_fee_wei,
+                           fee_flex_percent=args.fee_flex_percent,
+                           max_total_cost_wei=args.max_total_cost_wei,
+                           fetcher=fetcher)
     except (SeaDropError, SafetyError, ValueError) as err:
         print("berhenti: %s" % err, file=sys.stderr)
         return 2

@@ -1,5 +1,42 @@
 # Changelog
 
+## 1.6.0 — 2027-01-01
+
+- Chain fleksibel mengikuti target mint, tidak dikunci ke satu
+  chain: registry chain terpusat (`fcfs_mint/chains.py`, termasuk
+  alias `matic` -> `polygon`), link item membawa chain+kontrak,
+  link/slug koleksi deployment chain+kontraknya di-resolve dari
+  OpenSea API (multi-deployment tetap wajib pilihan eksplisit),
+  config seadrop `target_link` + `chain_id: 0`/`rpc_url: ""`,
+  watchlist per entri (`link`/`chain`/`rpc_url` sendiri), dan Radar
+  `chains: ["all"]` memantau semua chain mainnet SeaDrop resmi
+  dikenal. SeaDrop resmi chain target yang divalidasi, termasuk
+  alamat alt Somnia/MegaETH/GUNZ; chain tanpa RPC bawaan wajib
+  RPC operator, tidak ditebak.
+- Fee fleksibel 100%: `max_fee_per_gas_wei`/`--max-fee-gwei` adalah
+  batas AWAL fee/gwei, `fee_flex_percent` (bawaan 100) mengizinkan
+  batas itu naik maks 2x (mis. fee awal $0,10 boleh $0,20) supaya
+  gwei lebih besar saat FCFS/speed-up, di bot/quick/schedule/hide/
+  watcher/Radar (`initial_max_fee_usd` + `fee_flex_percent`).
+  Cap total fee (`max_total_fee_wei`) dan cap total mint+gas
+  (`max_total_cost_wei` / Radar `max_total_usd`) tetap keras dan
+  tidak ikut naik: fee fleksibel dipotong sisa ruang cap total.
+- Dokumentasi setup ID+EN: agen wajib tanya owner cap total keras,
+  jumlah, chain fleksibel ikut link/API atau chain tertentu, batas
+  fee awal, dan fee fleksibel sebelum auto-mint dinyalakan.
+- Tes regresi fee 2x/cap total keras/chain link/API/watcher/radar.
+- Radar/bot di VM ber-proxy tidak gagal diam: DNS fake-IP
+  (198.18.0.0/15) + proxy env VM terdeteksi otomatis aman ->
+  jalur proxy CONNECT (TLS hostname asli, nilai proxy tidak
+  dicetak), DNS publik tetap direct terpin,
+  `FCFS_ALLOW_PROXY=1` memaksa, `=0` mematikan deteksi,
+  fake-IP tanpa proxy ditolak dengan error berisi langkah
+  perbaikan (proxy env systemd / opt-in
+  `FCFS_ALLOW_FAKE_IP_DNS=1` hanya jaringan sendiri dipercaya).
+  Radar `--once` yang gagal exit bukan 0 dengan sebab penuh;
+  log startup mencetak mode jaringan terdeteksi. Panduan
+  install VM + template systemd env diperbarui.
+
 ## 1.5.4 — 2027-01-01
 
 - Radar dry-run di jaringan fake-IP + egress proxy: koneksi direct

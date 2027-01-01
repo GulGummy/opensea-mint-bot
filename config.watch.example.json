@@ -1,18 +1,30 @@
 {
-  "rpc_url": "https://rpc.contoh-jaringan.example",
-  "chain_id": 1,
+  "rpc_url": "",
+  "chain_id": 0,
   "mode": "seadrop",
   "max_value_wei": 50000000000000000,
   "max_fee_per_gas_wei": 50000000000,
+  "fee_flex_percent": 100,
   "max_total_fee_wei": 20000000000000000,
+  "max_total_cost_wei": 0,
   "quantity": 1,
   "opensea_api_key_env": "OPENSEA_API_KEY",
   "webhook_url_env": "FCFS_WEBHOOK_URL",
   "allow_local_webhook": false,
-  "key_files": ["~/burner-1.key", "~/burner-2.key"],
+  "key_files": [
+    "~/burner-1.key",
+    "~/burner-2.key"
+  ],
   "watchlist": [
-    {"contract": "0x0000000000000000000000000000000000000000", "label": "contoh-drop"},
-    {"collection_slug": "contoh-koleksi", "label": "contoh-slug-butuh-api-key"}
+    {
+      "link": "https://opensea.io/collection/contoh-koleksi",
+      "label": "contoh-link-chain-dari-api"
+    },
+    {
+      "contract": "0x0000000000000000000000000000000000000000",
+      "chain": "ink",
+      "label": "contoh-kontrak-chain-eksplisit"
+    }
   ],
   "watch_interval_seconds": 60,
   "watch_auto_mint": false,

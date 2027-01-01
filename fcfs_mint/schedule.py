@@ -152,9 +152,17 @@ def main(argv=None, rpc_factory=None, fetcher=None, now=time.time,
     p.add_argument("--quantity", type=int, default=1)
     p.add_argument("--max-value-wei", type=int, default=DEFAULT_MAX_VALUE_WEI,
                    help="cap total harga (bawaan 0,0017 ETH)")
-    p.add_argument("--max-fee-gwei", type=float, default=5)
+    p.add_argument("--max-fee-gwei", type=float, default=5,
+                   help="batas AWAL fee gwei; boleh naik sesuai "
+                        "--fee-flex-percent")
+    p.add_argument("--fee-flex-percent", type=float, default=100.0,
+                   help="fee fleksibel maks persen di atas batas "
+                        "awal (bawaan 100 = 2x; cap total keras)")
     p.add_argument("--max-total-fee-wei", type=int, default=None,
-                   help="cap total fee wei (bawaan 0,01 ETH)")
+                   help="cap keras total fee wei (bawaan 0,01 ETH)")
+    p.add_argument("--max-total-cost-wei", type=int, default=0,
+                   help="cap keras total mint+gas wei (0 = cap "
+                        "harga + cap total fee)")
     p.add_argument("--address", default="")
     p.add_argument("--key-file", default="")
     p.add_argument("--heartbeat", default="")
@@ -172,7 +180,10 @@ def main(argv=None, rpc_factory=None, fetcher=None, now=time.time,
         cfg = build_config(parsed, args.chain, args.contract, args.rpc_url,
                            args.quantity, args.max_value_wei,
                            int(args.max_fee_gwei * 1e9),
-                           max_total_fee_wei=args.max_total_fee_wei)
+                           max_total_fee_wei=args.max_total_fee_wei,
+                           fee_flex_percent=args.fee_flex_percent,
+                           max_total_cost_wei=args.max_total_cost_wei,
+                           fetcher=fetcher)
         open_ts = parse_open_time(args.open, now=now())
     except (SeaDropError, SafetyError, ValueError) as err:
         print("berhenti: %s" % err, file=sys.stderr)

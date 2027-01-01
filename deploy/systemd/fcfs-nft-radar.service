@@ -12,10 +12,11 @@ WatchdogSec=180
 # Ganti %h/opensea-mint-bot bila repo di-clone di tempat lain.
 WorkingDirectory=%h/opensea-mint-bot
 # File env di luar repo, izin 600. Isi OPENSEA_API_KEY dan,
-# bila dipakai, FCFS_WEBHOOK_URL dan opt-in fake-IP
-# FCFS_ALLOW_FAKE_IP_DNS=1 (hanya jaringan fake-IP sendiri
-# yang dipercaya, range 198.18.0.0/15). Private key lebih aman lewat
-# key_file izin 600 di config radar, bukan env.
+# bila dipakai, FCFS_WEBHOOK_URL. VM ber-proxy: systemd tidak
+# mewarisi env shell, salin https_proxy resmi VM ke file env ini
+# supaya deteksi otomatis fake-IP+proxy bekerja (lihat
+# env.example). Private key lebih aman lewat key_file izin 600
+# di config radar, bukan env.
 Environment=PYTHONDONTWRITEBYTECODE=1
 EnvironmentFile=%h/.config/fcfs-nft-radar/env
 # Auto-mint hanya jalan bila config.radar.json auto_mint=true DAN

@@ -76,7 +76,13 @@ def run_preflight(cfg, rpc, address="", heartbeat_path="",
         priority, max_fee = estimate_fees(rpc, cfg)
         detail["max_fee_per_gas_wei"] = max_fee
         detail["priority_fee_wei"] = priority
-        cap = cfg.max_fee_per_gas_wei
+        cap = cfg.effective_max_fee_per_gas_wei() \
+            if hasattr(cfg, "effective_max_fee_per_gas_wei") \
+            else cfg.max_fee_per_gas_wei
+        detail["initial_max_fee_per_gas_wei"] = cfg.max_fee_per_gas_wei
+        detail["effective_max_fee_per_gas_wei"] = cap
+        detail["fee_flex_percent"] = getattr(
+            cfg, "fee_flex_percent", 0)
         total_cap = getattr(cfg, "max_total_fee_wei", 0)
         detail["max_total_fee_wei"] = total_cap
         if not total_cap or total_cap <= 0:
@@ -92,12 +98,20 @@ def run_preflight(cfg, rpc, address="", heartbeat_path="",
             lines.append("✓ cap total fee %d wei" % total_cap)
         if cap and max_fee > cap:
             ok = False
-            lines.append("✗ fee jaringan %.3f gwei di atas cap %.3f gwei"
-                         % (max_fee / 1e9, cap / 1e9))
+            lines.append(
+                "✗ fee jaringan %.3f gwei di atas batas efektif "
+                "%.3f gwei (awal %.3f + flex %s%%)"
+                % (max_fee / 1e9, cap / 1e9,
+                   cfg.max_fee_per_gas_wei / 1e9,
+                   getattr(cfg, "fee_flex_percent", 0)))
         else:
-            lines.append("✓ fee jaringan ~%.3f gwei%s"
-                         % (max_fee / 1e9,
-                            " (cap %.3f)" % (cap / 1e9) if cap else ""))
+            lines.append(
+                "✓ fee jaringan ~%.3f gwei%s"
+                % (max_fee / 1e9,
+                   " (batas awal %.3f, flex %s%%, efektif %.3f)"
+                   % (cfg.max_fee_per_gas_wei / 1e9,
+                      getattr(cfg, "fee_flex_percent", 0),
+                      cap / 1e9) if cap else ""))
     except (GasError, Exception) as err:
         ok = False
         lines.append("✗ estimasi fee gagal: %s" % err)

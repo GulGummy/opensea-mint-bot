@@ -121,14 +121,19 @@ class SecurityRegression(unittest.TestCase):
         for phrase in ("wajib tanya pemiliknya langsung",
                        "cap total per transaksi",
                        "Tidak boleh asumsi cap bawaan",
-                       "tetap mati"):
+                       "fleksibel mengikuti link/API",
+                       "batas fee awal",
+                       "fee fleksibel",
+                       "tetap\n  mati"):
             self.assertIn(phrase, readme)
         with open(os.path.join(root, "README.en.md")) as fh:
             readme_en = fh.read()
         for phrase in ("must ask the owner directly",
                        "total cap per transaction",
                        "Never assume a default cap",
-                       "stay off"):
+                       "flexible following the",
+                       "initial fee limit",
+                       "stay\n  off"):
             self.assertIn(phrase, readme_en)
         with open(os.path.join(root, "config.watch.example.json")) as fh:
             watch = json.load(fh)
@@ -194,7 +199,9 @@ class SecurityRegression(unittest.TestCase):
                        "akun, atau status pemilik",
                        "Scan deteksi bocor dulu sebelum share/push",
                        "berhenti bila ditemukan",
-                       "cap total mint+gas, jumlah, dan chain"):
+                       "cap total mint+gas, jumlah, chain target "
+                       "(atau fleksibel ikut link/API), batas fee "
+                       "awal, dan fee fleksibel"):
             self.assertIn(phrase, readme)
         with open(os.path.join(root, "README.en.md")) as fh:
             readme_en = fh.read()
@@ -204,7 +211,9 @@ class SecurityRegression(unittest.TestCase):
                        "accounts, or status",
                        "leak scan before sharing/pushing",
                        "stop if anything is found",
-                       "total mint+gas cap, quantity, and chain"):
+                       "total mint+gas cap, quantity, target chain "
+                       "(or flexible following the link/API), "
+                       "initial fee limit, and fee flexibility"):
             self.assertIn(phrase, readme_en)
 
 

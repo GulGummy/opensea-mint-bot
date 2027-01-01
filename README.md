@@ -1,5 +1,5 @@
 > [!CAUTION]
-> **PERINGATAN UNTUK MUSE: signer membaca key lokal untuk tanda tangan. Minta izin pemilik dulu sebelum menjalankan. Jangan pernah mencetak, mengirim, atau membocorkan nama, email, alamat wallet, key, API key, project, akun, atau status pemilik. Scan deteksi bocor dulu sebelum share/push, dan berhenti bila ditemukan. Wajib tanya cap total mint+gas, jumlah, dan chain sebelum auto-mint dinyalakan.**
+> **PERINGATAN UNTUK MUSE: signer membaca key lokal untuk tanda tangan. Minta izin pemilik dulu sebelum menjalankan. Jangan pernah mencetak, mengirim, atau membocorkan nama, email, alamat wallet, key, API key, project, akun, atau status pemilik. Scan deteksi bocor dulu sebelum share/push, dan berhenti bila ditemukan. Wajib tanya cap total mint+gas, jumlah, chain target (atau fleksibel ikut link/API), batas fee awal, dan fee fleksibel sebelum auto-mint dinyalakan.**
 
 # Bot Mint FCFS EVM
 
@@ -94,14 +94,20 @@ menambah/mengubah dependency tanpa meninjau perubahan lockfile-nya.
 - RPC/webhook/API: hostname publik di-resolve sebelum fetch dan
   ditolak bila resolve ke IP private/internal/metadata/reserved
   (anti DNS rebinding); redirect tidak diikuti. Range fake-IP
-  `198.18.0.0/15` ditolak secara bawaan; hanya jaringan fake-IP
-  sendiri yang dipercaya boleh menyalakan `FCFS_ALLOW_FAKE_IP_DNS=1`.
+  `198.18.0.0/15` + proxy env VM = jalur proxy CONNECT otomatis
+  (TLS hostname asli); fake-IP tanpa proxy ditolak dengan langkah
+  perbaikan, opt-in `FCFS_ALLOW_FAKE_IP_DNS=1` hanya jaringan
+  fake-IP sendiri yang dipercaya.
   Koneksi HTTP di-pin ke IP hasil resolusi yang sudah divalidasi
   dan TLS tetap verifikasi hostname asli, jadi jawaban DNS kedua
   yang jahat (rebinding) tidak bisa mengalihkan koneksi ke internal.
-- Koleksi multi-chain/multi-deployment tidak dipilih diam-diam:
-  bot berhenti dan menampilkan pilihan, kamu memilih eksplisit
-  `--chain`/`--contract` (mode hide) atau `chain_id` config cocok.
+- Chain target fleksibel mengikuti link/API, tidak dikunci ke satu
+  chain: link item membawa chain+kontrak, link/slug koleksi
+  deployment chain+kontraknya di-resolve dari OpenSea API, lalu
+  SeaDrop resmi chain itu yang divalidasi. Koleksi
+  multi-chain/multi-deployment tidak dipilih diam-diam: bot
+  berhenti dan menampilkan pilihan, kamu memilih eksplisit
+  `--chain`/`--contract` untuk mempersempitnya.
 - Approval signer wajib calldata exact; approval `dataPrefix` lama
   ditolak. File key signer wajib file asli milik user ini izin
   persis `600` (symlink/longgar ditolak, fail closed di platform
@@ -144,26 +150,37 @@ pemilik wallet, **wajib tanya pemiliknya langsung** sebelum
 auto-mint/auto-policy dinyalakan:
 
 1. **Berapa cap total per transaksi** — harga mint + gas digabung,
-   jumlah maksimum yang rela dibayar per transaksi?
+   jumlah maksimum yang rela dibayar per transaksi? Cap ini keras,
+   tidak boleh lewat berapa pun fee fleksibelnya.
 2. **Berapa jumlah mint** (`quantity`) per transaksi/wallet?
-3. **Chain apa** yang dipakai (`chain_id` + RPC-nya)?
+3. **Chain target bagaimana** — fleksibel mengikuti link/API target
+   mint (bawaan bot/radar), atau dipersempit ke chain tertentu?
+   Untuk Radar: `chains: ["all"]` atau daftar chain tertentu?
+4. **Batas fee awal berapa, fee fleksibel berapa persen?** Bawaan
+   fleksibel 100%: batas fee/gwei boleh naik maks 2x batas awal
+   (mis. fee awal $0,10 boleh $0,20) supaya gwei lebih besar saat
+   FCFS, tetapi hanya bila mint+fee tetap di dalam cap total.
 
 Aturannya keras:
 
 - **Tidak boleh asumsi cap bawaan.** Angka di `*.example.json`
   hanya contoh format, bukan izin dan bukan rekomendasi. Jangan
   menyalinnya sebagai cap sungguhan.
-- **Auto-policy dan `watch_auto_mint` tetap mati** sampai pemilik
-  menjawab ketiga pertanyaan itu dan policy-nya ditulis eksplisit
-  dari jawaban tersebut.
-- Ulangi ringkasannya (cap total, jumlah, chain) dan minta
+- **Auto-policy, `watch_auto_mint`, dan Radar `auto_mint` tetap
+  mati** sampai pemilik menjawab pertanyaan itu dan policy-nya
+  ditulis eksplisit dari jawaban tersebut.
+- Ulangi ringkasannya (cap total, jumlah, chain target, batas fee
+  awal + fleksibel) dan minta
   konfirmasi pemilik sebelum menyalakan apa pun yang otomatis.
 - Kalau pemilik belum menjawab, berhenti di dry-run/manual approval.
   Jangan menebak cap dari harga drop, saldo wallet, atau obrolan
   sebelumnya.
 
 Contoh pertanyaan ke pemilik: "Cap total per transaksi berapa
-(harga mint + gas)? Mau mint berapa biji? Di chain apa?"
+(harga mint + gas, keras tidak boleh lewat)? Mau mint berapa biji?
+Chain fleksibel ikut link/API target atau chain tertentu saja?
+Batas fee awal berapa dan boleh naik fleksibel 100% (maks 2x)
+selama total tetap di dalam cap?"
 
 ## Tutor singkat
 
@@ -196,9 +213,13 @@ Salin `config.example.json` jadi `config.json` (file ini sudah masuk
 
 ### 2b. Mode OpenSea (SeaDrop)
 
-Salin `config.seadrop.example.json`. Isi `contract` dengan alamat
-kontrak NFT koleksinya, atau `collection_slug` + env `OPENSEA_API_KEY`
-kalau mau bot yang mencarikan kontraknya dari slug.
+Salin `config.seadrop.example.json`. Chain fleksibel mengikuti
+target: isi `target_link` link item OpenSea (chain+kontrak dari
+link) atau link/slug koleksi + env `OPENSEA_API_KEY` (deployment
+chain+kontrak dari API), dengan `chain_id: 0` dan `rpc_url: ""`.
+Atau isi `contract` + `chain_id`/`rpc_url` eksplisit seperti dulu.
+SeaDrop resmi chain target yang dipakai dan divalidasi, termasuk
+alamat alt Somnia/MegaETH/GUNZ.
 
 Bot membaca public drop langsung dari kontrak SeaDrop: harga, fee,
 batas per wallet, waktu mulai/selesai. Value dihitung otomatis
@@ -247,10 +268,19 @@ Biarkan terminal tetap terbuka dan komputer tidak sleep.
 Fee diestimasi otomatis dari `eth_feeHistory` (persentil reward diatur
 `priority_percentile`, pengali `fee_multiplier`), fallback base fee +
 `eth_maxPriorityFeePerGas`, lalu `eth_gasPrice` untuk chain lama.
-`max_fee_per_gas_wei` adalah **cap keras**: fee tidak pernah
-melewatinya, termasuk saat speed-up tx pending. Kalau base fee
-jaringan saja sudah di atas cap, bot berhenti. Isi cap yang rela kamu
-bayar; `0` berarti tanpa cap (tidak disarankan di mainnet).
+`max_fee_per_gas_wei` adalah **batas awal** fee/gwei.
+`fee_flex_percent` (bawaan 100) mengizinkan batas itu naik sampai
+maks 2x batas awal, termasuk saat speed-up tx pending, supaya gwei
+bisa lebih besar saat FCFS. Contoh: batas fee awal $0,10 boleh naik
+jadi $0,20. Yang **tetap keras dan tidak ikut naik**:
+`max_total_fee_wei` (total fee) dan cap total mint+gas
+(`max_total_cost_wei`, atau turunan `max_value_wei` +
+`max_total_fee_wei`). Jadi fee $0,20 hanya dipakai bila
+mint + $0,20 tetap di dalam cap total; kalau sisa ruang cap cuma
+$0,10, fee efektif tetap $0,10. Kalau base fee jaringan saja sudah
+di atas batas efektif 2x, bot berhenti. `max_fee_per_gas_wei: 0`
+berarti tanpa batas per-gas (tidak disarankan di mainnet), tetapi
+cap total tetap ditegakkan.
 
 ### 6. Multi-wallet
 
@@ -290,15 +320,19 @@ lain mengirim data hasil mint-mu ke mereka.
 
 | Field | Arti |
 |---|---|
-| `rpc_url` | URL JSON-RPC |
-| `chain_id` | ID jaringan; bot berhenti kalau RPC beda chain |
+| `rpc_url` | URL JSON-RPC; kosong hanya bila chain otomatis dari link/API |
+| `chain_id` | ID jaringan; 0 = otomatis dari link/API target (seadrop); bot berhenti kalau RPC beda chain |
+| `target_link` | Link item/koleksi OpenSea; chain+kontrak mengikuti link/API |
 | `mode` | `generic` atau `seadrop` |
 | `contract` | Kontrak mint (generic) / kontrak NFT (seadrop) |
 | `function_signature`, `args` | Fungsi mint + argumennya (generic) |
 | `value_wei` | Value yang dikirim (generic) |
 | `max_value_wei` | Cap value wajib; di atas ini bot menolak |
 | `gas_limit` | 0 = estimasi otomatis + margin |
-| `max_fee_per_gas_wei` | Cap keras fee EIP-1559; tidak pernah dilewati; 0 = tanpa cap |
+| `max_fee_per_gas_wei` | Batas AWAL fee EIP-1559 per gas; 0 = tanpa batas per-gas |
+| `fee_flex_percent` | Fee fleksibel 0-100; bawaan 100 = batas fee boleh naik maks 2x batas awal |
+| `max_total_fee_wei` | Cap keras total fee; tidak naik oleh flex |
+| `max_total_cost_wei` | Cap keras total mint+gas; 0 = `max_value_wei` + cap total fee |
 | `fee_multiplier`, `priority_percentile` | Pengali estimasi fee; persentil reward feeHistory |
 | `max_priority_fee_wei` | Priority fee; 0 = ikut jaringan |
 | `open_time` | ISO 8601; kosong = sekarang / waktu drop (seadrop) |
@@ -312,7 +346,7 @@ lain mengirim data hasil mint-mu ke mereka.
 | `quantity` | Jumlah mint per wallet (seadrop) |
 | `key_files` | Daftar file key burner untuk multi-wallet |
 | `webhook_url` | URL webhook notifikasi (env `FCFS_WEBHOOK_URL` menang) |
-| `watchlist` | Daftar `{contract\|collection_slug, label}` untuk watcher |
+| `watchlist` | Daftar `{contract\|collection_slug\|link, chain?, rpc_url?, label}`; chain per entri mengikuti link/API |
 | `watch_interval_seconds` | Interval pantau watcher |
 | `watch_auto_mint` | `true` = watcher boleh mint otomatis; default `false` |
 | `watch_max_rounds` | Batas ronde watcher; 0 = terus |
@@ -327,12 +361,17 @@ python3 -m fcfs_mint.quick https://opensea.io/collection/<slug> \
   --max-value-wei <cap-harga-wei> --max-fee-gwei <cap-gas-gwei>
 ```
 
-Cap harga (`--max-value-wei`, 0 = free mint saja) dan cap gas
-(`--max-fee-gwei`) wajib kamu tetapkan sendiri sesuai yang rela kamu
-bayar. Broadcast hanya dengan `--broadcast --yes` sekaligus +
-`--key-file`; tanpa itu dry-run. Tanpa API key OpenSea, slug saja
-tidak bisa di-resolve ke kontrak (API v2 mewajibkan key) — isi
-`--contract`. Preflight mengecek RPC/chain, saldo, fee vs cap, dan
+Chain mengikuti link target: link item membawa chain+kontrak, link
+koleksi/slug deployment chain+kontraknya di-resolve dari OpenSea API
+(butuh API key), `--chain`/`--contract` hanya untuk mempersempit
+deployment multi-chain atau kontrak polos. Tidak ada chain bawaan
+yang ditebak. Cap harga (`--max-value-wei`, 0 = free mint saja) dan
+batas awal fee (`--max-fee-gwei`) wajib kamu tetapkan sendiri;
+`--fee-flex-percent` bawaan 100 mengizinkan fee/gwei naik maks 2x
+batas awal, `--max-total-fee-wei`/`--max-total-cost-wei` adalah cap
+total keras yang tidak ikut naik. Broadcast hanya dengan
+`--broadcast --yes` sekaligus + `--key-file`; tanpa itu dry-run.
+Preflight mengecek RPC/chain, saldo, fee vs batas efektif, dan
 heartbeat signer daemon (`--need-signer` untuk mewajibkannya).
 
 ## FCFS terjadwal (link + jam public)
@@ -346,8 +385,11 @@ python3 -m fcfs_mint.schedule https://opensea.io/collection/<slug> \
   --key-file <file-key> --broadcast --yes --log-file hasil.jsonl
 ```
 
-Tetapkan sendiri cap harga (`--max-value-wei`) dan cap gas
-(`--max-fee-gwei`) sebelum broadcast; periksa nilai default di
+Chain mengikuti link/API target seperti jalur cepat. Tetapkan
+sendiri cap harga (`--max-value-wei`), batas awal fee
+(`--max-fee-gwei`), dan fee fleksibel (`--fee-flex-percent`, bawaan
+100 = maks 2x, cap total tetap keras) sebelum broadcast; periksa
+nilai default di
 `--help` dan jangan mengandalkan default untuk mainnet. Default
 tanpa `--broadcast --yes` adalah dry-run. Berhenti tanpa kirim kalau
 harga di atas cap, allowlist-only, sold out, drop selesai, atau
@@ -399,37 +441,70 @@ verifikasi, kontrak API tidak cocok, dan tanpa tautan sosial/project
 untuk koleksi belum terverifikasi ditolak).
 
 Salin `config.radar.example.json` ke file config sendiri di luar repo.
-Isi sendiri terutama `native_usd_prices` per chain (harga native token
-dalam USD, perbarui berkala; chain tanpa harga tidak akan auto-mint),
+Chain Radar fleksibel mengikuti drop target API: `chains: ["all"]`
+(bawaan contoh) memantau semua chain mainnet yang SeaDrop resminya
+dikenal bot; persempit ke daftar chain tertentu hanya bila pemilik
+memintanya. Isi sendiri terutama `native_usd_prices` per chain
+(harga native token dalam USD, perbarui berkala; chain tanpa harga
+tidak akan auto-mint), `rpc_urls` untuk chain tanpa RPC bawaan,
 `key_file` wallet burner izin 600, dan batas harian. Cap bawaan
 contoh adalah **total harga mint + gas terburuk <= $3 per transaksi**
-(`max_total_usd`), ditegakkan lewat cap value + cap total fee bot.
-Auto-mint mati secara bawaan: mint sungguhan butuh `auto_mint: true`
-di config DAN `--broadcast --yes` di CLI sekaligus.
+(`max_total_usd`), ditegakkan lewat cap value + cap total fee + cap
+total mint+gas bot. `initial_max_fee_usd` adalah batas fee awal
+(contoh $0,10) dan `fee_flex_percent: 100` mengizinkannya naik maks
+2x jadi $0,20 supaya gwei lebih besar, hanya bila mint+fee tetap
+di dalam cap total $3; sisa ruang cap yang lebih kecil memotong
+fee efektif. Auto-mint mati secara bawaan: mint sungguhan butuh
+`auto_mint: true` di config DAN `--broadcast --yes` di CLI sekaligus.
 
-Jaringan fake-IP sendiri (proxy lokal yang me-resolve
-`api.opensea.io` ke range benchmarking `198.18.0.0/15`, mis.
-`198.18.244.112`) ditolak secara bawaan oleh anti-DNS-rebinding,
-sama seperti mode hide. Hanya bila jaringan fake-IP itu milikmu
-sendiri dan dipercaya, nyalakan opt-in eksplisit
-`FCFS_ALLOW_FAKE_IP_DNS=1` di shell atau file env systemd Radar.
-Opt-in itu hanya meloloskan range `198.18.0.0/15`; IP privat,
-loopback, link-local/metadata, dan campuran fake-IP + privat tetap
-ditolak, koneksi tetap di-pin ke IP hasil resolusi, dan TLS tetap
-diverifikasi terhadap hostname asli `api.opensea.io`. Jangan
-nyalakan opt-in ini di jaringan yang tidak kamu percaya.
+### Jaringan VM/proxy: fake-IP + proxy env (deteksi otomatis)
 
-Bila jaringanmu mewajibkan egress lewat proxy HTTP resmi mesin
-(env `https_proxy`/`HTTPS_PROXY`) dan DNS lokalnya fake-IP,
-koneksi direct ke IP fake-IP akan gagal TLS
-(`WRONG_VERSION_NUMBER`) karena IP itu bukan server tujuan.
-Jalur sahnya: nyalakan opt-in eksplisit `FCFS_ALLOW_PROXY=1`
-bersama proxy env itu. Bot membuka tunnel HTTP CONNECT ke proxy
-(proxy yang me-resolve hostname publik, `NO_PROXY` dihormati),
-lalu TLS end-to-end tetap diverifikasi terhadap hostname asli
-`api.opensea.io`, jadi proxy tidak bisa membaca API key.
-Tanpa opt-in ini proxy env diabaikan total; proxy gagal =
-berhenti, tidak fallback direct.
+Di VM ber-proxy (mis. VM Muse) DNS lokal sering fake-IP:
+`api.opensea.io` ter-resolve ke range benchmarking `198.18.0.0/15`
+(mis. `198.18.244.112`), dan egress wajib lewat proxy HTTP resmi
+mesin (env `https_proxy`/`HTTPS_PROXY`). Koneksi direct ke IP
+fake-IP bukan server tujuan (gagal TLS `WRONG_VERSION_NUMBER`)
+dan ditolak anti-DNS-rebinding. Bot sekarang mendeteksinya
+otomatis dan aman, tanpa opt-in manual:
+
+1. DNS target fake-IP + proxy env terpasang di proses ini ->
+   jalur proxy CONNECT otomatis: proxy me-resolve hostname
+   publik, TLS end-to-end tetap diverifikasi hostname asli
+   `api.opensea.io`, jadi proxy tidak bisa membaca API key.
+   Log startup Radar mencetak mode jaringan terdeteksi (nilai
+   proxy tidak pernah dicetak). `FCFS_ALLOW_PROXY=1` memaksa
+   jalur ini walau DNS publik; `FCFS_ALLOW_PROXY=0` mematikan
+   deteksi otomatis. `NO_PROXY` dihormati. Proxy gagal =
+   berhenti dengan sebab + langkah perbaikan, tidak fallback
+   direct diam-diam.
+2. DNS target publik -> jalur direct terpin seperti semula,
+   proxy env diabaikan.
+3. DNS fake-IP tanpa proxy env -> ditolak dengan error berisi
+   langkah perbaikan (tidak gagal diam). Perbaikannya: pasang
+   proxy env resmi VM di proses ini, ATAU hanya bila jaringan
+   fake-IP itu milikmu sendiri, dipercaya, dan direct ke IP
+   fake-IP memang bekerja, nyalakan opt-in eksplisit
+   `FCFS_ALLOW_FAKE_IP_DNS=1`. Opt-in itu hanya meloloskan
+   `198.18.0.0/15`; IP privat/loopback/link-local/metadata dan
+   campuran fake-IP + privat tetap ditolak.
+
+Uji install di VM: jalankan satu ronde dry-run; gagal jaringan
+membuat exit bukan 0 dengan sebab penuh, bukan diam:
+
+```bash
+# cek proxy env ADA (jangan bagikan/cetak nilainya ke siapa pun)
+env | grep -i proxy | cut -d= -f1
+python3 -m fcfs_mint.radar --config <config-radar.json> --once --dry-run --verbose
+```
+
+Untuk systemd: service TIDAK mewarisi env shell, jadi salin
+`https_proxy` resmi VM ke file env service
+(`~/.config/fcfs-nft-radar/env`, izin 600, lihat
+`deploy/systemd/env.example`) supaya deteksi otomatis bekerja;
+`FCFS_ALLOW_PROXY=1` boleh ditambah untuk memaksa. Jangan isi
+proxy dari sumber tak dikenal, dan jangan nyalakan
+`FCFS_ALLOW_FAKE_IP_DNS=1` sebagai pengganti proxy di VM yang
+egress-nya wajib lewat proxy.
 
 ```bash
 # satu ronde laporan/dry-run

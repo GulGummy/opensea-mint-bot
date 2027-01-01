@@ -163,8 +163,32 @@ def validate_url(url: str, kind: str = "rpc", allow_local: bool = False) -> str:
     return url
 
 
+FAKE_IP_NET = ipaddress.ip_network("198.18.0.0/15")
+
+
+def fake_ip_fix_hint():
+    """Langkah perbaikan jelas saat DNS fake-IP (VM/proxy lokal).
+
+    Dua jalur sah, urut dari yang paling aman di VM ber-proxy:
+    proxy env mesin (CONNECT, TLS hostname asli) atau opt-in
+    fake-IP direct hanya untuk jaringan sendiri yang dipercaya."""
+    return ("; ini range fake-IP 198.18.0.0/15 (DNS VM/proxy lokal). "
+            "Perbaikan: (1) bila VM/mesin punya proxy env "
+            "(https_proxy/HTTPS_PROXY), jalur proxy CONNECT dipakai "
+            "otomatis saat DNS fake-IP -- pastikan proxy env itu "
+            "terpasang di proses ini (systemd tidak mewarisi env "
+            "shell: salin https_proxy ke file env service), atau "
+            "set FCFS_ALLOW_PROXY=1 untuk memaksanya; "
+            "(2) hanya bila jaringan fake-IP ini milik sendiri dan "
+            "dipercaya DAN koneksi direct ke IP fake-IP memang "
+            "bekerja, set FCFS_ALLOW_FAKE_IP_DNS=1. "
+            "Jangan set keduanya membabi buta; IP privat lain "
+            "tetap ditolak")
+
+
 def resolve_public_url(url: str, kind: str = "rpc",
-                       allow_local: bool = False, resolver=None) -> list:
+                       allow_local: bool = False, resolver=None,
+                       allow_fake_ip_probe: bool = False) -> list:
     """Cek DNS sebelum fetch: hostname publik yang resolve ke IP
     private/loopback/link-local/metadata ditolak (anti DNS rebinding).
 
@@ -208,13 +232,15 @@ def resolve_public_url(url: str, kind: str = "rpc",
         # eksplisit set FCFS_ALLOW_FAKE_IP_DNS=1 (jaringan fake-IP
         # sendiri yang dipercaya). Range non-global lain selalu tolak.
         fake_ip_ok = os.environ.get("FCFS_ALLOW_FAKE_IP_DNS") == "1"
-        in_fake_ip = ip in ipaddress.ip_network("198.18.0.0/15")
-        if not ip.is_global and not (fake_ip_ok and in_fake_ip):
+        in_fake_ip = ip in FAKE_IP_NET
+        # allow_fake_ip_probe: pemanggil (pinned_http) hanya ingin
+        # mengklasifikasi fake-IP untuk memilih jalur proxy otomatis;
+        # IP privat lain tetap ditolak di sini juga.
+        if not ip.is_global and not (
+                in_fake_ip and (fake_ip_ok or allow_fake_ip_probe)):
             hint = ""
             if in_fake_ip and not fake_ip_ok:
-                hint = ("; ini range fake-IP 198.18.0.0/15, hanya "
-                        "bila jaringan fake-IP sendiri yang dipercaya "
-                        "set FCFS_ALLOW_FAKE_IP_DNS=1")
+                hint = fake_ip_fix_hint()
             raise SafetyError(
                 "host %s (%s) resolve ke IP non-publik %s; ditolak "
                 "(anti DNS rebinding ke internal)%s"
@@ -230,8 +256,12 @@ def resolve_public_url(url: str, kind: str = "rpc",
 
 @dataclass
 class Config:
-    rpc_url: str
-    chain_id: int
+    # rpc_url/chain_id boleh kosong/0 HANYA untuk mode seadrop dengan
+    # target_link/collection_slug/watchlist: chain target di-resolve
+    # dari link/API sebelum mint (tidak dikunci ke satu chain).
+    rpc_url: str = ""
+    chain_id: int = 0
+    target_link: str = ""               # link koleksi/item OpenSea
     mode: str = "generic"               # "generic" | "seadrop"
     contract: str = ""                  # generic: kontrak mint; seadrop: NFT
     function_signature: str = "mint(uint256)"
@@ -239,11 +269,23 @@ class Config:
     value_wei: int = 0
     max_value_wei: int = 0              # cap wajib; value tidak boleh lewat
     gas_limit: int = 0                  # 0 = estimasi otomatis + margin
-    max_fee_per_gas_wei: int = 0        # cap keras fee per gas; 0 = tanpa cap per-gas
+    max_fee_per_gas_wei: int = 0        # batas AWAL fee per gas; 0 = tanpa cap per-gas
+    # Fee fleksibel: batas fee/gwei boleh naik sampai
+    # max_fee_per_gas_wei * (1 + fee_flex_percent/100). Bawaan 100%
+    # = maks 2x batas awal (mis. fee awal $0,10 boleh $0,20) supaya
+    # gwei bisa lebih besar saat FCFS/speed-up. Ini TIDAK menaikkan
+    # cap total fee maupun cap total mint+gas di bawah: keduanya
+    # tetap keras dan tidak boleh lewat berapa pun flex-nya.
+    fee_flex_percent: float = 100.0
     # Cap keras TOTAL fee: gas_limit * maxFeePerGas tidak boleh lewat
     # ini. Wajib > 0 untuk broadcast (0 hanya untuk probe/dry-run dan
     # broadcast akan ditolak). Bawaan 0,01 ETH.
     max_total_fee_wei: int = DEFAULT_MAX_TOTAL_FEE_WEI
+    # Cap keras TOTAL mint+gas (value + gas_limit*maxFeePerGas).
+    # 0 = turunan max_value_wei + max_total_fee_wei. Bila diisi,
+    # value+fee terburuk tidak boleh lewat angka ini walau fee
+    # fleksibel 2x dan cap value/fee sendiri-sendiri masih muat.
+    max_total_cost_wei: int = 0
     max_priority_fee_wei: int = 0       # 0 = estimasi dari jaringan
     fee_multiplier: float = 1.0         # pengali estimasi fee jaringan
     priority_percentile: int = 50       # persentil reward feeHistory (0-100)
@@ -273,7 +315,11 @@ class Config:
     allow_local_webhook: bool = False   # webhook localhost hanya bila True
     # watcher: pantau daftar drop. Tiap entri dict:
     # {"contract": "0x...", "label": "nama bebas"} atau
-    # {"collection_slug": "slug", "label": "..."}.
+    # {"collection_slug": "slug", "label": "..."} atau
+    # {"link": "https://opensea.io/collection/<slug>", ...}.
+    # Entri boleh membawa "chain"/"rpc_url" sendiri; slug/link
+    # tanpa chain di-resolve deployment-nya dari OpenSea API,
+    # jadi tiap entri mengikuti chain targetnya sendiri.
     watchlist: list = field(default_factory=list)
     watch_interval_seconds: float = 60.0
     watch_auto_mint: bool = False       # mint otomatis HANYA kalau True
@@ -289,9 +335,30 @@ class Config:
             dt = dt.replace(tzinfo=timezone.utc)
         return dt.timestamp()
 
+    def effective_max_fee_per_gas_wei(self) -> int:
+        """Batas fee per gas sesudah flex (0 = tanpa cap per-gas)."""
+        if not self.max_fee_per_gas_wei:
+            return 0
+        flex = getattr(self, "fee_flex_percent", 0) or 0
+        if not flex:
+            return self.max_fee_per_gas_wei
+        # Aritmetika Decimal + ceil: flex 100% tepat 2x batas awal,
+        # tanpa galat float untuk wei besar.
+        from decimal import Decimal, ROUND_CEILING
+        scaled = (Decimal(self.max_fee_per_gas_wei)
+                  * (Decimal(100) + Decimal(str(flex))) / Decimal(100))
+        return int(scaled.to_integral_value(rounding=ROUND_CEILING))
+
+    def effective_max_total_cost_wei(self) -> int:
+        """Cap keras mint+gas; 0 di config = max_value + cap total fee."""
+        if getattr(self, "max_total_cost_wei", 0):
+            return self.max_total_cost_wei
+        return self.max_value_wei + self.max_total_fee_wei
+
     def _check_ints(self):
         for name in ("chain_id", "value_wei", "max_value_wei", "gas_limit",
                      "max_fee_per_gas_wei", "max_total_fee_wei",
+                     "max_total_cost_wei",
                      "max_priority_fee_wei", "quantity", "max_retries",
                      "priority_percentile", "watch_max_rounds",
                      "watch_max_mint_attempts"):
@@ -312,11 +379,28 @@ class Config:
                 "webhook_url_env %r ditolak; hanya nama resmi %s "
                 "yang diizinkan" % (self.webhook_url_env,
                                     sorted(ALLOWED_WEBHOOK_URL_ENVS)))
-        validate_url(self.rpc_url, "rpc")
-        if self.chain_id <= 0:
-            raise ConfigError("chain_id harus positif")
         if self.mode not in ("generic", "seadrop"):
             raise ConfigError("mode harus 'generic' atau 'seadrop'")
+        auto_chain = self.chain_id == 0
+        if auto_chain:
+            # Chain fleksibel: hanya seadrop yang targetnya bisa
+            # di-resolve dari link/slug/watchlist via API. Generic
+            # tidak punya sumber chain, jadi tetap wajib eksplisit.
+            if self.mode != "seadrop" or not (
+                    self.target_link or self.collection_slug
+                    or self.watchlist):
+                raise ConfigError(
+                    "chain_id 0 (chain otomatis dari link/API) hanya "
+                    "untuk mode seadrop dengan target_link, "
+                    "collection_slug, atau watchlist; selain itu isi "
+                    "chain_id + rpc_url eksplisit")
+            if self.rpc_url:
+                validate_url(self.rpc_url, "rpc")
+        else:
+            if self.chain_id < 0:
+                raise ConfigError("chain_id harus positif atau 0 "
+                                  "(otomatis dari link/API)")
+            validate_url(self.rpc_url, "rpc")
         if self.mode == "generic" and not _ADDR_RE.match(self.contract or ""):
             raise ConfigError("contract harus address 0x + 40 hex")
         if self.collection_slug:
@@ -325,9 +409,10 @@ class Config:
             if self.contract and not _ADDR_RE.match(self.contract):
                 raise ConfigError("contract (NFT) tidak valid")
             if not self.contract and not self.collection_slug \
-                    and not self.watchlist:
+                    and not self.target_link and not self.watchlist:
                 raise ConfigError("seadrop butuh contract, "
-                                  "collection_slug, atau watchlist")
+                                  "collection_slug, target_link, "
+                                  "atau watchlist")
             if not _ADDR_RE.match(self.seadrop_contract or ""):
                 raise ConfigError("seadrop_contract tidak valid")
             if not _ADDR_RE.match(self.fee_recipient or ""):
@@ -349,8 +434,20 @@ class Config:
         if not 0 <= self.priority_percentile <= 100:
             raise ConfigError("priority_percentile harus 0-100")
         if self.max_fee_per_gas_wei < 0 or self.max_priority_fee_wei < 0 \
-                or self.max_total_fee_wei < 0:
+                or self.max_total_fee_wei < 0 \
+                or self.max_total_cost_wei < 0:
             raise ConfigError("fee/cap fee tidak boleh negatif")
+        if isinstance(self.fee_flex_percent, bool) or not isinstance(
+                self.fee_flex_percent, (int, float)) \
+                or not 0 <= self.fee_flex_percent <= 100:
+            raise ConfigError(
+                "fee_flex_percent harus 0-100 (100 = batas fee boleh "
+                "naik maks 2x batas awal; cap total tetap keras)")
+        if self.max_total_cost_wei and self.max_total_cost_wei \
+                < self.max_value_wei:
+            raise ConfigError(
+                "max_total_cost_wei (cap mint+gas) tidak boleh di "
+                "bawah max_value_wei; tidak ada ruang gas")
         if not isinstance(self.key_files, list) or not all(
                 isinstance(p, str) and p for p in self.key_files):
             raise ConfigError("key_files harus daftar path string")
@@ -373,7 +470,9 @@ class Config:
         for entry in self.watchlist:
             if not isinstance(entry, dict):
                 raise ConfigError("watchlist harus daftar object")
-            unknown = set(entry) - {"contract", "collection_slug", "label"}
+            unknown = set(entry) - {"contract", "collection_slug",
+                                    "label", "link", "chain",
+                                    "rpc_url"}
             if unknown:
                 raise ConfigError("field watchlist tidak dikenal: %s"
                                   % sorted(unknown))
@@ -383,10 +482,17 @@ class Config:
                                   % contract)
             if entry.get("collection_slug"):
                 _validate_slug_or_address(entry["collection_slug"])
-            if not contract and not entry.get("collection_slug"):
+            if entry.get("link") and not isinstance(entry["link"], str):
+                raise ConfigError("watchlist link harus string")
+            if entry.get("chain") and not isinstance(entry["chain"], str):
+                raise ConfigError("watchlist chain harus string")
+            if entry.get("rpc_url"):
+                validate_url(entry["rpc_url"], "rpc")
+            if not contract and not entry.get("collection_slug") \
+                    and not entry.get("link"):
                 raise ConfigError(
-                    "tiap entri watchlist butuh contract atau "
-                    "collection_slug")
+                    "tiap entri watchlist butuh contract, "
+                    "collection_slug, atau link")
         if self.open_time:
             _ = self.open_timestamp  # parse check
         return self

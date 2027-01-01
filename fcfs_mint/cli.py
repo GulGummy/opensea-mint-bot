@@ -14,7 +14,8 @@ from .config import ConfigError, SafetyError, load_config
 from .keys import load_private_key, reject_duplicate_keys
 from .multi import run_multi
 from .rpc import RpcClient, RpcError, hex_to_int
-from .seadrop import SeaDropError, probe_drop, seadrop_target_status
+from .seadrop import (SeaDropError, probe_drop,
+                      resolve_config_target, seadrop_target_status)
 from .secp256k1 import private_to_address
 from .watcher import Watcher
 
@@ -37,12 +38,19 @@ def _load_keys(cfg, key_file_args):
 def _cap_lines(cfg):
     return [
         "  cap value max_value_wei %d wei" % cfg.max_value_wei,
-        "  cap fee per gas %s" % (
-            "%d wei" % cfg.max_fee_per_gas_wei
-            if cfg.max_fee_per_gas_wei else "tidak diisi"),
-        "  cap total fee max_total_fee_wei %d wei "
+        "  batas awal fee per gas %s, flex %s%%, batas efektif %s "
+        "(fee/gwei boleh naik sampai batas efektif)"
+        % (("%d wei" % cfg.max_fee_per_gas_wei)
+           if cfg.max_fee_per_gas_wei else "tidak diisi",
+           getattr(cfg, "fee_flex_percent", 0),
+           ("%d wei" % cfg.effective_max_fee_per_gas_wei())
+           if cfg.max_fee_per_gas_wei else "tidak diisi"),
+        "  cap keras total fee max_total_fee_wei %d wei "
         "(gas_limit * maxFeePerGas tidak boleh lewat; wajib > 0 "
         "untuk broadcast)" % cfg.max_total_fee_wei,
+        "  cap keras total mint+gas %d wei (value + fee terburuk "
+        "tidak boleh lewat, fee fleksibel tidak menaikkannya)"
+        % cfg.effective_max_total_cost_wei(),
     ]
 
 
@@ -156,7 +164,20 @@ def main(argv=None) -> int:
         print("gagal: %s" % err, file=sys.stderr)
         return 2
 
-    rpc_factory = lambda: RpcClient(cfg.rpc_url)  # noqa: E731
+    # Chain fleksibel: config seadrop chain otomatis (chain_id 0)
+    # di-resolve dari target_link/collection_slug via API sebelum
+    # probe/konfirmasi. Watcher menyelesaikan tiap entri sendiri.
+    if cfg.mode == "seadrop" and not cfg.chain_id and not args.watch:
+        try:
+            resolve_config_target(cfg)
+            cfg.validate()
+        except (SeaDropError, SafetyError, ValueError) as err:
+            print("gagal resolve chain target: %s" % err,
+                  file=sys.stderr)
+            return 2
+
+    def rpc_factory(entry_cfg=None):
+        return RpcClient((entry_cfg or cfg).rpc_url)
 
     if args.probe:
         try:

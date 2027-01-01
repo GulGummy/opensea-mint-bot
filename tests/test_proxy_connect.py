@@ -1,5 +1,6 @@
-"""Jalur proxy resmi opt-in (FCFS_ALLOW_PROXY=1) untuk jaringan
-fake-IP: CONNECT ke proxy env, TLS end-to-end hostname asli,
+"""Jalur proxy resmi untuk jaringan fake-IP: deteksi otomatis
+aman (DNS fake-IP + proxy env VM -> CONNECT), FCFS_ALLOW_PROXY=1
+memaksa, =0 mematikan deteksi. TLS end-to-end hostname asli,
 tanpa melonggarkan anti-rebinding direct."""
 import os
 import socket
@@ -94,20 +95,113 @@ class ProxyConnectTests(unittest.TestCase):
         self.assertIn(b"Host: api.opensea.io", seen["inner"])
         self.assertEqual(tls_hosts, ["api.opensea.io"])
 
-    def test_proxy_env_ignored_without_opt_in(self):
-        # Tanpa FCFS_ALLOW_PROXY=1 proxy env diabaikan: fake-IP
-        # tetap ditolak anti-rebinding seperti semula.
+    def test_fake_ip_plus_proxy_env_auto_detected(self):
+        # VM teman: DNS fake-IP + proxy env, tanpa opt-in manual ->
+        # CONNECT otomatis, DNS lokal target tidak dipakai konek.
+        sock, seen = serve_proxy()
+        connected = []
+
         def resolver(host, port, proto=0):
             return [(socket.AF_INET, socket.SOCK_STREAM, 6, "",
                      ("198.18.244.112", port))]
 
         with self.env(FCFS_ALLOW_PROXY=""):
+            status, _h, raw = pinned_request(
+                "https://api.opensea.io/", kind="opensea-api",
+                resolver=resolver,
+                connector=lambda ip, port, timeout:
+                    connected.append((ip, port)) or sock,
+                proxy_resolver=self.proxy_resolver,
+                tls_wrapper=lambda s, h: s)
+        self.assertEqual((status, raw), (200, b"ok"))
+        self.assertEqual(connected, [("192.0.2.10", 3128)])
+        self.assertTrue(seen["connect"].startswith(
+            b"CONNECT api.opensea.io:443 "))
+
+    def test_fake_ip_proxy_opt_out_rejected_with_fix_steps(self):
+        def resolver(host, port, proto=0):
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "",
+                     ("198.18.244.112", port))]
+
+        with self.env(FCFS_ALLOW_PROXY="0"):
             with self.assertRaises(Exception) as ctx:
                 pinned_request("https://api.opensea.io/",
                                kind="opensea-api", resolver=resolver,
                                connector=lambda *a: self.fail(
                                    "tidak boleh konek"))
-        self.assertIn("198.18", str(ctx.exception))
+        msg = str(ctx.exception)
+        self.assertIn("198.18", msg)
+        self.assertIn("FCFS_ALLOW_PROXY=1", msg)
+        self.assertIn("FCFS_ALLOW_FAKE_IP_DNS=1", msg)
+        self.assertIn("systemd tidak mewarisi env", msg)
+
+    def test_fake_ip_no_proxy_env_rejected_with_fix_steps(self):
+        def resolver(host, port, proto=0):
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "",
+                     ("198.18.244.112", port))]
+
+        with self.env(FCFS_ALLOW_PROXY="", HTTPS_PROXY=""):
+            with self.assertRaises(Exception) as ctx:
+                pinned_request("https://api.opensea.io/",
+                               kind="opensea-api", resolver=resolver,
+                               connector=lambda *a: self.fail(
+                                   "tidak boleh konek"))
+        self.assertIn("Perbaikan:", str(ctx.exception))
+
+    def test_public_dns_proxy_env_ignored_direct(self):
+        # DNS publik: proxy env tidak dipakai, direct terpin.
+        def resolver(host, port, proto=0):
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "",
+                     ("93.184.216.34", port))]
+
+        left, right = socket.socketpair()
+
+        def run():
+            try:
+                right.recv(4096)
+                right.sendall(b"HTTP/1.1 200 OK\r\n"
+                              b"Content-Length: 2\r\n\r\nok")
+            finally:
+                right.close()
+
+        threading.Thread(target=run, daemon=True).start()
+        connected = []
+        with self.env(FCFS_ALLOW_PROXY=""):
+            status, _h, raw = pinned_request(
+                "https://api.opensea.io/", kind="opensea-api",
+                resolver=resolver,
+                connector=lambda ip, port, timeout:
+                    connected.append((ip, port)) or left,
+                tls_wrapper=lambda s, h: s)
+        self.assertEqual((status, raw), (200, b"ok"))
+        self.assertEqual(connected, [("93.184.216.34", 443)])
+
+    def test_network_mode_note_no_proxy_value(self):
+        from fcfs_mint.pinned_http import network_mode_note
+
+        def resolver(host, port, proto=0):
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "",
+                     ("198.18.244.112", port))]
+
+        with self.env(FCFS_ALLOW_PROXY=""):
+            note = network_mode_note("https://api.opensea.io/api/v2",
+                                     resolver=resolver)
+        self.assertIn("proxy env VM terdeteksi", note)
+        self.assertNotIn("proxy.example", note)
+        self.assertNotIn("pass", note)
+
+    def test_rpc_client_auto_proxy_on_fake_ip(self):
+        from fcfs_mint.rpc import RpcClient
+
+        def resolver(host, port, proto=0):
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "",
+                     ("198.18.244.112", port))]
+
+        with self.env(FCFS_ALLOW_PROXY=""):
+            client = RpcClient("https://rpc.example",
+                               resolver=resolver)
+        self.assertTrue(client._via_proxy)
+        self.assertEqual(client._route_mode, "proxy-otomatis")
 
     def test_no_proxy_bypasses_proxy(self):
         def resolver(host, port, proto=0):
@@ -183,6 +277,33 @@ class ProxyConnectTests(unittest.TestCase):
                                resolver=resolver)
         self.assertTrue(client._via_proxy)
         self.assertEqual(client._pinned_ips, [])
+
+    def test_radar_once_failure_not_silent(self):
+        # Uji install --once yang gagal DNS/proxy wajib raise
+        # dengan sebab + langkah perbaikan, bukan exit 0 diam.
+        from fcfs_mint.radar import NftRadar, RadarError
+
+        radar = object.__new__(NftRadar)
+        radar._stop = False
+        radar.sleep = lambda _s: None
+        radar.log = lambda _m: None
+
+        class State:
+            def acquire_lock(self): pass
+            def load(self): pass
+            def release_lock(self): pass
+
+        radar.state = State()
+
+        def boom():
+            raise RadarError(
+                "OpenSea API tidak terjangkau: fake-IP; "
+                "Perbaikan: FCFS_ALLOW_PROXY=1")
+
+        radar.poll_once = boom
+        with self.assertRaises(RadarError) as ctx:
+            radar.run(max_rounds=1)
+        self.assertIn("Perbaikan:", str(ctx.exception))
 
 
 if __name__ == "__main__":

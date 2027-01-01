@@ -1,5 +1,5 @@
 > [!CAUTION]
-> **WARNING FOR MUSE: the signer reads a local key to sign. Ask the owner for permission before running anything. Never print, send, or leak the owner's name, email, wallet address, key, API key, projects, accounts, or status. Run a leak scan before sharing/pushing, and stop if anything is found. Always ask for the total mint+gas cap, quantity, and chain before enabling auto-mint.**
+> **WARNING FOR MUSE: the signer reads a local key to sign. Ask the owner for permission before running anything. Never print, send, or leak the owner's name, email, wallet address, key, API key, projects, accounts, or status. Run a leak scan before sharing/pushing, and stop if anything is found. Always ask for the total mint+gas cap, quantity, target chain (or flexible following the link/API), initial fee limit, and fee flexibility before enabling auto-mint.**
 
 # FCFS Mint Bot (EVM)
 
@@ -73,10 +73,22 @@ change dependencies without reviewing the lockfile diff.
   `transferFrom`, `safeTransferFrom`, `permit` calldata and any value
   above your own `max_value_wei` cap. Set price and gas caps you are
   willing to pay; do not raise them because someone told you to.
-- `max_fee_per_gas_wei` is a hard fee cap that is never exceeded,
-  including during speed-ups. Fees are estimated automatically from
-  `eth_feeHistory`, falling back to base fee + priority fee, then
-  `eth_gasPrice`.
+- `max_fee_per_gas_wei` is the **initial** fee/gwei limit.
+  `fee_flex_percent` (default 100) lets that limit rise to at most
+  2x the initial limit, including during speed-ups, so gwei can be
+  larger for FCFS (e.g. an initial $0.10 fee limit may rise to
+  $0.20). The total-fee cap (`max_total_fee_wei`) and total
+  mint+gas cap (`max_total_cost_wei`, or `max_value_wei` +
+  total-fee cap) stay hard and never rise with flex: the $0.20 fee
+  is only used when mint + $0.20 still fits the total cap. Fees are
+  estimated automatically from `eth_feeHistory`, falling back to
+  base fee + priority fee, then `eth_gasPrice`.
+- The target chain is flexible and follows the mint link/API, not
+  locked to one chain: item links carry chain+contract, collection
+  links/slugs resolve their deployment chain+contract from the
+  OpenSea API, and the official SeaDrop for that chain is validated.
+  Multi-deployment collections are never picked silently; choose
+  explicitly with `--chain`/`--contract` to narrow them.
 - Simulation must pass before broadcast. SeaDrop mode only uses the
   official public `mintPublic` path; allowlist/signed-only drops are
   detected and the bot stops — it never tries to bypass them.
@@ -103,25 +115,36 @@ auto-mint/auto-policy:
 
 1. **What is the total cap per transaction** — mint price + gas
    combined, the maximum they are willing to pay per transaction?
+   This cap is hard and never exceeded, whatever the fee flex.
 2. **How many mints** (`quantity`) per transaction/wallet?
-3. **Which chain** (`chain_id` + its RPC)?
+3. **How should the target chain work** — flexible following the
+   mint link/API (bot/radar default), or narrowed to specific
+   chains? For Radar: `chains: ["all"]` or a specific list?
+4. **What initial fee limit, and what fee-flex percent?** Default
+   flex is 100%: the fee/gwei limit may rise to at most 2x the
+   initial limit (e.g. $0.10 -> $0.20) for larger FCFS gwei, only
+   while mint+fee stays inside the total cap.
 
 Hard rules:
 
 - **Never assume a default cap.** Numbers in `*.example.json` are
   format examples only, not permission and not a recommendation.
   Do not copy them as a real cap.
-- **Auto-policy and `watch_auto_mint` stay off** until the owner
-  answers all three questions and the policy is written explicitly
-  from those answers.
-- Repeat the summary back (total cap, quantity, chain) and get the
+- **Auto-policy, `watch_auto_mint`, and Radar `auto_mint` stay
+  off** until the owner answers those questions and the policy is
+  written explicitly from those answers.
+- Repeat the summary back (total cap, quantity, target chain,
+  initial fee limit + flex) and get the
   owner's confirmation before enabling anything automatic.
 - If the owner has not answered, stop at dry-run/manual approval.
   Do not guess a cap from the drop price, wallet balance, or
   earlier conversation.
 
 Example question for the owner: "What total cap per transaction
-(mint price + gas)? How many mints? On which chain?"
+(mint price + gas, hard, never exceeded)? How many mints? Flexible
+chain following the mint link/API, or specific chains only? What
+initial fee limit, and may it flex 100% (at most 2x) while the
+total stays inside the cap?"
 
 ## Quick start
 
@@ -141,16 +164,17 @@ Generic mode: copy `config.example.json`, set `contract`,
 `open_time` (ISO 8601) — all yourself, verified against the project's
 official sources.
 
-SeaDrop mode: set `contract` to the NFT contract address; price,
-per-wallet limit, and start/end times are read from SeaDrop itself.
-`collection_slug` also works but OpenSea API v2 **requires an API
-key** (`OPENSEA_API_KEY` env) — there is no official keyless route,
-and this bot does not scrape or bypass. A key is available from
-OpenSea's official instant-key endpoint / developer portal. Without a
-key, paste the NFT contract address from the collection page into
-`contract` (or into `collection_slug`; collection URLs are parsed
-too). Store the API key in a `600` file outside the repo; never type
-it into a shell command.
+SeaDrop mode: the chain follows the target. Set `target_link` to an
+OpenSea item link (chain+contract from the link) or a collection
+link/slug + API key (deployment chain+contract from the API) with
+`chain_id: 0` and `rpc_url: ""`, or set `contract` +
+`chain_id`/`rpc_url` explicitly as before. Price, per-wallet limit,
+and start/end times are read from the official SeaDrop for that
+chain itself. OpenSea API v2 **requires an API key**
+(`OPENSEA_API_KEY` env) for slug resolution — there is no official
+keyless route, and this bot does not scrape or bypass. Store the API
+key in a `600` file outside the repo; never type it into a shell
+command.
 
 ## Multi-wallet, watcher, notifications
 
@@ -158,8 +182,11 @@ it into a shell command.
   `--key-file`. Each wallet mints in parallel with its own quantity
   and per-wallet limit; results are reported per wallet. Every wallet
   stays a small-balance burner.
-- **Watcher:** fill `watchlist` (`contract` or `collection_slug`
-  entries) and run `--watch`. It polls public drops read-only,
+- **Watcher:** fill `watchlist` (`contract`, `collection_slug`, or
+  `link` entries, each optionally with its own `chain`/`rpc_url`)
+  and run `--watch`. Each entry follows its own target chain
+  (link/slug deployments resolve from the API). It polls public
+  drops read-only,
   reports new/changed drops and a mint plan. Auto-mint only happens
   if `watch_auto_mint: true` is set explicitly (same simulation,
   caps, and safety checks apply) — that is risky opt-in: the bot will
@@ -213,38 +240,71 @@ mismatch, and no social/project link for unverified collections are
 rejected).
 
 Copy `config.radar.example.json` to your own config outside the repo.
-Fill in `native_usd_prices` per chain yourself (native token USD
-price, refreshed regularly; a chain without a price never auto-mints),
-a `600` burner `key_file`, and daily limits. The example cap is
-**worst-case mint price + gas <= $3 per transaction**
-(`max_total_usd`), enforced through the bot value cap + total-fee cap.
-Auto-mint is off by default: real minting needs `auto_mint: true` in
-config AND `--broadcast --yes` on the CLI together.
+Radar chains are flexible and follow the target drop from the API:
+`chains: ["all"]` (example default) watches every mainnet chain
+whose official SeaDrop the bot knows; narrow it to a specific list
+only if the owner asks. Fill in `native_usd_prices` per chain
+yourself (native token USD price, refreshed regularly; a chain
+without a price never auto-mints), `rpc_urls` for chains without a
+default RPC, a `600` burner `key_file`, and daily limits. The
+example cap is **worst-case mint price + gas <= $3 per transaction**
+(`max_total_usd`), enforced through the bot value cap + total-fee
+cap + total mint+gas cap. `initial_max_fee_usd` is the initial fee
+limit (example $0.10) and `fee_flex_percent: 100` lets it rise to
+at most 2x ($0.20) for larger gwei, only while mint+fee stays
+inside the $3 total cap; smaller remaining cap room cuts the
+effective fee. Auto-mint is off by default: real minting needs
+`auto_mint: true` in config AND `--broadcast --yes` on the CLI
+together.
 
-A trusted own fake-IP network (a local proxy resolving
-`api.opensea.io` into the benchmarking range `198.18.0.0/15`, e.g.
-`198.18.244.112`) is rejected by default by the anti-DNS-rebinding
-check, same as hide mode. Only for your own trusted fake-IP network,
-set the explicit opt-in `FCFS_ALLOW_FAKE_IP_DNS=1` in the shell or
-the radar systemd env file. The opt-in only allows
-`198.18.0.0/15`; private, loopback, link-local/metadata, and mixed
-fake-IP + private answers stay rejected, the connection stays
-pinned to the resolved IP, and TLS stays verified against the
-original hostname `api.opensea.io`. Do not enable it on networks
-you do not trust.
+### VM/proxy networks: fake-IP + proxy env (auto-detected)
 
-If your network requires egress through the machine's official
-HTTP proxy (env `https_proxy`/`HTTPS_PROXY`) and local DNS is
-fake-IP, connecting directly to the fake IP fails TLS
-(`WRONG_VERSION_NUMBER`) because that IP is not the destination
-server. The legitimate path: set the explicit opt-in
-`FCFS_ALLOW_PROXY=1` together with that proxy env. The bot opens
-an HTTP CONNECT tunnel to the proxy (the proxy resolves the
-public hostname, `NO_PROXY` is honored), then end-to-end TLS is
-still verified against the original hostname `api.opensea.io`,
-so the proxy cannot read the API key. Without this opt-in the
-proxy env is ignored entirely; a failing proxy stops the
-request, with no direct fallback.
+On a proxied VM (e.g. a Muse VM) local DNS is often fake-IP:
+`api.opensea.io` resolves into the benchmarking range
+`198.18.0.0/15` (e.g. `198.18.244.112`) and egress must go through
+the machine's official HTTP proxy (env `https_proxy`/
+`HTTPS_PROXY`). Direct connections to the fake IP are not the
+destination server (TLS `WRONG_VERSION_NUMBER`) and are refused
+by anti-DNS-rebinding. The bot now detects this automatically
+and safely, with no manual opt-in:
+
+1. Fake-IP target DNS + proxy env present in this process ->
+   automatic proxy CONNECT path: the proxy resolves the public
+   hostname, end-to-end TLS is still verified against the
+   original hostname `api.opensea.io`, so the proxy cannot read
+   the API key. Radar startup logs the detected network mode
+   (the proxy value is never printed). `FCFS_ALLOW_PROXY=1`
+   forces this path even on public DNS; `FCFS_ALLOW_PROXY=0`
+   disables auto-detection. `NO_PROXY` is honored. A failing
+   proxy stops with the cause + fix steps, never a silent
+   direct fallback.
+2. Public target DNS -> pinned direct path as before, proxy env
+   ignored.
+3. Fake-IP DNS with no proxy env -> refused with an error that
+   spells out the fix (never a silent failure). Fix: provide
+   the VM's official proxy env to this process, OR only if the
+   fake-IP network is your own, trusted, and direct-to-fake-IP
+   genuinely works, set the explicit opt-in
+   `FCFS_ALLOW_FAKE_IP_DNS=1`. That opt-in only allows
+   `198.18.0.0/15`; private/loopback/link-local/metadata and
+   mixed fake-IP + private answers stay rejected.
+
+Install check on a VM: run one dry-run round; a network failure
+exits non-zero with the full cause, not silence:
+
+```bash
+# check proxy env EXISTS (never share/print its value)
+env | grep -i proxy | cut -d= -f1
+python3 -m fcfs_mint.radar --config <radar-config.json> --once --dry-run --verbose
+```
+
+For systemd: the service does NOT inherit your shell env, so
+copy the VM's official `https_proxy` into the service env file
+(`~/.config/fcfs-nft-radar/env`, mode 600, see
+`deploy/systemd/env.example`) so auto-detection works;
+`FCFS_ALLOW_PROXY=1` may be added to force it. Never use a proxy
+from an unknown source, and never set `FCFS_ALLOW_FAKE_IP_DNS=1`
+as a substitute for the proxy on a VM whose egress requires it.
 
 ```bash
 python3 -m fcfs_mint.radar --config <radar-config.json> --once --dry-run --verbose
@@ -468,8 +528,10 @@ runs an independent scanner (Gitleaks history + working tree,
 redacted; TruffleHog alternative) on top of `scan-leak.sh` and
 fails closed (exit 2) when no scanner is installed. Multi-deployment collections are never picked silently:
 choose explicitly with `--chain`/`--contract`. The fake-IP range
-`198.18.0.0/15` is rejected by default; only a trusted own fake-IP
-network may set `FCFS_ALLOW_FAKE_IP_DNS=1`. HTTP connections are
+`198.18.0.0/15` + VM proxy env = automatic proxy CONNECT path
+(TLS original hostname); fake-IP without a proxy is refused with
+fix steps, and `FCFS_ALLOW_FAKE_IP_DNS=1` is only for a trusted
+own fake-IP network. HTTP connections are
 DNS-pinned: the hostname is resolved and validated once, the socket
 connects to that IP, and TLS still verifies the original hostname,
 so a second rebinding DNS answer cannot steer the connection

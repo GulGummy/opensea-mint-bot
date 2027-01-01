@@ -9,9 +9,9 @@ TLS tetap diverifikasi terhadap hostname asli.
 """
 import json
 import time
-from .config import SafetyError, resolve_public_url, validate_url
+from .config import SafetyError, validate_url
 from .pinned_http import (PinnedHttpError, pinned_request,
-                          proxy_url_for)
+                          plan_route)
 
 MAX_RPC_RESPONSE_BYTES = 5 * 1024 * 1024
 
@@ -33,18 +33,17 @@ class RpcClient:
         self.timeout = timeout
         self._id = 0
         self._resolver = resolver
-        # Jalur proxy resmi (FCFS_ALLOW_PROXY=1): proxy yang
-        # me-resolve hostname RPC, DNS lokal (fake-IP) tidak dipakai;
-        # TLS tetap diverifikasi hostname asli di pinned_http.
-        self._via_proxy = proxy_url_for(self.url) is not None
-        if self._via_proxy:
-            self._pinned_ips = []
-        else:
-            try:
-                self._pinned_ips = resolve_public_url(
-                    self.url, "rpc", resolver=resolver)
-            except SafetyError as err:
-                raise RpcError(str(err)) from err
+        # Jalur ditentukan plan_route: FCFS_ALLOW_PROXY=1 memaksa
+        # proxy, DNS fake-IP + proxy env VM otomatis proxy (proxy
+        # me-resolve hostname RPC, DNS lokal tidak dipakai), DNS
+        # publik direct terpin. TLS tetap hostname asli.
+        try:
+            proxy_url, ips, self._route_mode = plan_route(
+                self.url, kind="rpc", resolver=resolver)
+        except SafetyError as err:
+            raise RpcError(str(err)) from err
+        self._via_proxy = proxy_url is not None
+        self._pinned_ips = [] if self._via_proxy else ips
         self._dns_checked_at = time.monotonic()
 
     def _refresh_dns(self, force=False):
@@ -54,10 +53,12 @@ class RpcClient:
                 <= self.DNS_CACHE_SECONDS:
             return
         try:
-            self._pinned_ips = resolve_public_url(
-                self.url, "rpc", resolver=self._resolver)
+            proxy_url, ips, self._route_mode = plan_route(
+                self.url, kind="rpc", resolver=self._resolver)
         except SafetyError as err:
             raise RpcError(str(err)) from err
+        self._via_proxy = proxy_url is not None
+        self._pinned_ips = [] if self._via_proxy else ips
         self._dns_checked_at = time.monotonic()
 
     def _refresh_dns_if_stale(self):

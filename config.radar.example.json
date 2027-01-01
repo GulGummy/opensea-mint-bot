@@ -5,9 +5,7 @@
   "api_key_file": "",
   "auto_mint": false,
   "chains": [
-    "base",
-    "ink",
-    "ethereum"
+    "all"
   ],
   "denylist_contracts": [],
   "denylist_slugs": [],
@@ -16,8 +14,10 @@
     "upcoming",
     "recently_minted"
   ],
+  "fee_flex_percent": 100,
   "gas_limit": 300000,
   "horizon_seconds": 604800,
+  "initial_max_fee_usd": "0.10",
   "key_file": "~/burner-radar.key",
   "limit_per_type": 50,
   "log_file": "",
@@ -38,6 +38,7 @@
   "native_usd_prices": {},
   "opensea_api_key_env": "OPENSEA_API_KEY",
   "poll_interval_seconds": 60,
+  "price_safety_margin_percent": 5,
   "quantity": 1,
   "require_momentum": true,
   "require_social_link": true,
@@ -46,6 +47,5 @@
   "state_file": "~/.fcfs-mint-bot/radar-state.json",
   "upcoming_lead_seconds": 900,
   "webhook_url": "",
-  "webhook_url_env": "FCFS_WEBHOOK_URL",
-  "price_safety_margin_percent": 5
+  "webhook_url_env": "FCFS_WEBHOOK_URL"
 }

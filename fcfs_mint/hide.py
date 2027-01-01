@@ -41,10 +41,12 @@ from .abi import decode_address_word, decode_words, encode_call
 from .config import Config, SafetyError, validate_slug
 from .keccak import keccak256
 from .keys import load_private_key, read_secret_file
-from .quick import CHAINS, parse_opensea_link, resolve_chain
+from .chains import CHAINS, normalize_chain_name
+from .quick import parse_opensea_link, resolve_chain
 from .pinned_http import PinnedHttpError, pinned_request
 from .rpc import RpcClient, RpcError
-from .seadrop import SeaDropError, probe_drop, select_deployment
+from .seadrop import (KNOWN_SEADROP_BY_CHAIN_ID, SeaDropError,
+                      probe_drop, select_deployment)
 from .secp256k1 import private_to_address, sign_hash
 
 API_BASE = "https://api.opensea.io/api/v2"
@@ -143,22 +145,42 @@ class OpenSeaClient:
 
 
 def resolve_collection(client, slug, chain="", contract=""):
-    """Slug -> {slug, contract, chain, chain_id, fees:[{bps,recipient,required}]}"""
+    """Link/slug -> {slug, contract, chain, chain_id, fees}.
+
+    Chain mengikuti target: link item membawa chain+kontrak untuk
+    mempersempit deployment API; link koleksi/slug chain+kontraknya
+    dari deployment API. Pilihan eksplisit chain/contract wajib
+    cocok dengan link bila dua-duanya diisi."""
     try:
-        slug = parse_opensea_link(slug).get("slug") or ""
+        parsed = parse_opensea_link(slug)
     except SafetyError as err:
         raise HideError(str(err)) from err
+    slug = parsed.get("slug") or ""
     if not slug:
-        raise HideError("slug kosong/tidak valid")
+        raise HideError(
+            "link koleksi/slug wajib untuk resolve fee via API; "
+            "link item saja tidak membawa slug koleksi")
     slug = validate_slug(slug)
+    link_chain = normalize_chain_name(parsed.get("chain"))
+    want_chain = normalize_chain_name(chain)
+    if want_chain and link_chain and want_chain != link_chain:
+        raise HideError(
+            "chain pilihan %r tidak cocok chain link %r; berhenti"
+            % (want_chain, link_chain))
+    want_contract = contract or parsed.get("contract") or ""
+    if contract and parsed.get("contract") and contract.lower() \
+            != parsed["contract"].lower():
+        raise HideError(
+            "contract pilihan %s tidak cocok kontrak link %s; "
+            "berhenti" % (contract, parsed["contract"]))
     payload = client.get_collection(slug)
     try:
         chosen, deployments = select_deployment(
-            payload.get("contracts") or [], chain=chain,
-            contract=contract)
+            payload.get("contracts") or [],
+            chain=want_chain or link_chain, contract=want_contract)
     except SeaDropError as err:
         raise HideError("slug %r: %s" % (slug, err)) from err
-    chain = chosen["chain"]
+    chain = normalize_chain_name(chosen["chain"])
     if chain not in CHAINS:
         raise HideError("chain %r dari API tidak dikenal bot ini "
                         "(pilihan: %s)" % (chain, ", ".join(sorted(CHAINS))))
@@ -422,9 +444,17 @@ def main(argv=None, fetcher=None, rpc_factory=None, now=time.time) -> int:
     pm.add_argument("--quantity", type=int, default=1)
     pm.add_argument("--max-value-wei", type=int,
                     default=schedule_mod.DEFAULT_MAX_VALUE_WEI)
-    pm.add_argument("--max-fee-gwei", type=float, default=5)
+    pm.add_argument("--max-fee-gwei", type=float, default=5,
+                    help="batas AWAL fee gwei; boleh naik sesuai "
+                         "--fee-flex-percent")
+    pm.add_argument("--fee-flex-percent", type=float, default=100.0,
+                    help="fee fleksibel maks persen di atas batas "
+                         "awal (bawaan 100 = 2x; cap total keras)")
     pm.add_argument("--max-total-fee-wei", type=int, default=None,
-                    help="cap total fee wei (bawaan 0,01 ETH)")
+                    help="cap keras total fee wei (bawaan 0,01 ETH)")
+    pm.add_argument("--max-total-cost-wei", type=int, default=0,
+                    help="cap keras total mint+gas wei (0 = cap "
+                         "harga + cap total fee)")
     pm.add_argument("--key-file", default="")
     pm.add_argument("--rpc-url", default="")
     pm.add_argument("--broadcast", action="store_true")
@@ -475,11 +505,16 @@ def main(argv=None, fetcher=None, rpc_factory=None, now=time.time) -> int:
     if args.cmd == "probe":
         try:
             chain_id, rpc_url = resolve_chain(info["chain"], args.rpc_url)
-            cfg = Config(rpc_url=rpc_url, chain_id=chain_id, mode="seadrop",
-                         contract=info["contract"],
-                         collection_slug=info["slug"],
-                         max_value_wei=schedule_mod.DEFAULT_MAX_VALUE_WEI,
-                         max_fee_per_gas_wei=5_000_000_000).validate()
+            cfg = Config(
+                rpc_url=rpc_url, chain_id=chain_id, mode="seadrop",
+                contract=info["contract"],
+                collection_slug=info["slug"],
+                seadrop_contract=KNOWN_SEADROP_BY_CHAIN_ID.get(
+                    chain_id,
+                    "0x00005EA00Ac477B1030CE78506496e8C2dE24bf5"),
+                max_value_wei=schedule_mod.DEFAULT_MAX_VALUE_WEI,
+                max_fee_per_gas_wei=5_000_000_000,
+                fee_flex_percent=100.0).validate()
         except (SeaDropError, SafetyError, ValueError) as err:
             print("berhenti: %s" % err, file=sys.stderr)
             return 2
@@ -502,7 +537,11 @@ def main(argv=None, fetcher=None, rpc_factory=None, now=time.time) -> int:
                       "--chain", info["chain"],
                       "--quantity", str(args.quantity),
                       "--max-value-wei", str(args.max_value_wei),
-                      "--max-fee-gwei", str(args.max_fee_gwei)]
+                      "--max-fee-gwei", str(args.max_fee_gwei),
+                      "--fee-flex-percent",
+                      str(args.fee_flex_percent),
+                      "--max-total-cost-wei",
+                      str(args.max_total_cost_wei)]
         if args.max_total_fee_wei is not None:
             sched_argv += ["--max-total-fee-wei",
                            str(args.max_total_fee_wei)]

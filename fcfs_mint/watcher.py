@@ -15,12 +15,15 @@ dicoba lagi ronde berikutnya sampai watch_max_mint_attempts, dan
 wallet yang sudah berhasil tidak di-mint ulang saat retry.
 """
 import copy
+import inspect
 import time
 
 from .bot import MintBot
+from .chains import parse_opensea_link
 from .keys import reject_duplicate_keys
 from .notify import notify_result
-from .seadrop import SeaDropError, probe_drop
+from .rpc import RpcClient
+from .seadrop import SeaDropError, probe_drop, resolve_config_target
 from .secp256k1 import private_to_address
 
 
@@ -53,8 +56,16 @@ def plan_for_entry(cfg, entry, probe, now=None):
     if total > cfg.max_value_wei:
         return None, ("total harga %d wei melebihi max_value_wei %d"
                       % (total, cfg.max_value_wei))
+    total_cost_cap = cfg.effective_max_total_cost_wei() \
+        if hasattr(cfg, "effective_max_total_cost_wei") else 0
+    if total_cost_cap and total >= total_cost_cap:
+        return None, ("total harga %d wei menelan cap total "
+                      "mint+gas %d wei; tidak ada ruang gas, "
+                      "fee fleksibel tidak menaikkan cap total"
+                      % (total, total_cost_cap))
     return {
         "label": label,
+        "chain_id": getattr(cfg, "chain_id", None),
         "nft_contract": probe["nft_contract"],
         "quantity": cfg.quantity,
         "mint_price_wei": drop["mint_price_wei"],
@@ -99,7 +110,70 @@ class Watcher:
         self._wallet_done = {}  # kunci entri -> {alamat wallet berhasil}
 
     def _entry_key(self, entry):
-        return entry.get("contract") or entry.get("collection_slug")
+        return entry.get("link") or entry.get("contract") \
+            or entry.get("collection_slug")
+
+    def _rpc_for(self, entry_cfg):
+        """RPC untuk chain entri ini. rpc_factory lama tanpa argumen
+        tetap didukung; factory baru menerima entry_cfg."""
+        try:
+            params = inspect.signature(self.rpc_factory).parameters
+            takes_arg = any(
+                p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD,
+                           p.VAR_POSITIONAL)
+                for p in params.values())
+        except (TypeError, ValueError):
+            takes_arg = False
+        if takes_arg:
+            return self.rpc_factory(entry_cfg)
+        # Factory lama terikat config dasar: hanya aman bila chain
+        # entri sama dengan chain dasar; selain itu buat RPC dari
+        # rpc_url entri sendiri supaya tidak salah chain diam-diam.
+        if entry_cfg.chain_id == self.cfg.chain_id \
+                and entry_cfg.rpc_url == self.cfg.rpc_url:
+            return self.rpc_factory()
+        return RpcClient(entry_cfg.rpc_url)
+
+    def _entry_cfg(self, entry):
+        """Config per entri: chain mengikuti link/slug/chain entri.
+
+        Entri contract polos tanpa chain mewarisi chain config dasar
+        (kompatibel lama). Entri link/slug di-resolve deployment
+        chain+kontraknya dari API; entri chain eksplisit memakai
+        chain itu + SeaDrop resmi chain itu."""
+        entry_cfg = copy.copy(self.cfg)
+        entry_cfg.mode = "seadrop"
+        entry_cfg.contract = entry.get("contract", "")
+        entry_cfg.collection_slug = entry.get("collection_slug", "")
+        entry_cfg.target_link = entry.get("link", "")
+        entry_cfg.watchlist = []
+        parsed = parse_opensea_link(entry_cfg.target_link) \
+            if entry_cfg.target_link else {}
+        want_chain = entry.get("chain") or parsed.get("chain") or ""
+        want_contract = entry.get("contract") \
+            or parsed.get("contract") or ""
+        slug = parsed.get("slug") or entry_cfg.collection_slug
+        if slug or want_chain:
+            # Chain dasar hanya mempersempit bila entri tidak
+            # membawa chain/link sendiri dan slug-nya legacy.
+            if not want_chain and not entry_cfg.target_link:
+                pass  # chain_id dasar mempersempit deployment slug
+            else:
+                entry_cfg.chain_id = 0
+                entry_cfg.rpc_url = entry.get("rpc_url", "")
+            resolve_config_target(
+                entry_cfg, fetcher=self.fetcher, chain=want_chain,
+                contract=want_contract,
+                rpc_url=entry.get("rpc_url", ""))
+        elif want_contract:
+            if not entry_cfg.chain_id:
+                raise SeaDropError(
+                    "entri watchlist kontrak polos tanpa chain dan "
+                    "config dasar chain otomatis; isi chain/link "
+                    "entri atau chain_id config")
+            if entry.get("rpc_url"):
+                entry_cfg.rpc_url = entry["rpc_url"]
+        return entry_cfg.validate()
 
     def poll_once(self):
         """Satu ronde pantau; return daftar event."""
@@ -107,12 +181,9 @@ class Watcher:
         for entry in self.cfg.watchlist:
             key = self._entry_key(entry)
             label = entry.get("label") or key
-            entry_cfg = copy.copy(self.cfg)
-            entry_cfg.mode = "seadrop"
-            entry_cfg.contract = entry.get("contract", "")
-            entry_cfg.collection_slug = entry.get("collection_slug", "")
             try:
-                probe = probe_drop(entry_cfg, self.rpc_factory(),
+                entry_cfg = self._entry_cfg(entry)
+                probe = probe_drop(entry_cfg, self._rpc_for(entry_cfg),
                                    fetcher=self.fetcher)
             except Exception as err:
                 event = {"label": label, "status": "probe-error",
@@ -124,7 +195,7 @@ class Watcher:
             changes = diff_snapshots(self.snapshots.get(key), snapshot)
             first = key not in self.snapshots
             self.snapshots[key] = snapshot
-            plan, reason = plan_for_entry(self.cfg, entry, probe,
+            plan, reason = plan_for_entry(entry_cfg, entry, probe,
                                           now=self.now())
             event = {"label": label, "status": "ok", "probe": probe,
                      "changes": changes, "plan": plan, "reason": reason}
@@ -184,7 +255,8 @@ class Watcher:
         # Jalur bot biasa: simulasi wajib, cap, cek bahaya, allowlist.
         results = []
         for private_key in pending_keys:
-            bot = MintBot(entry_cfg, self.rpc_factory(), private_key,
+            bot = MintBot(entry_cfg, self._rpc_for(entry_cfg),
+                          private_key,
                           log=self.log, now=self.now, sleep=self.sleep,
                           fetcher=self.fetcher, poster=self.poster,
                           label=plan["label"])

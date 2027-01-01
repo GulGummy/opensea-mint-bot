@@ -373,7 +373,9 @@ class RadarFlow(unittest.TestCase):
 
 
 class RadarFakeIpDns(unittest.TestCase):
-    """Radar API sama seperti hide: fake-IP hanya opt-in eksplisit."""
+    """Fake-IP tanpa proxy env: ditolak + langkah perbaikan;
+    direct hanya opt-in eksplisit. Proxy env mesin tes
+    diisolasi supaya deteksi otomatis tidak ikut campur."""
 
     def run_api(self, ips, opt_in):
         seen = {"connect": [], "tls_host": []}
@@ -410,6 +412,11 @@ class RadarFakeIpDns(unittest.TestCase):
                 tls_wrapper=tls_wrapper, **kw)
 
         old_env = os.environ.get("FCFS_ALLOW_FAKE_IP_DNS")
+        proxy_names = ("HTTPS_PROXY", "https_proxy", "ALL_PROXY",
+                       "all_proxy", "FCFS_ALLOW_PROXY")
+        old_proxy = {n: os.environ.get(n) for n in proxy_names}
+        for n in proxy_names:
+            os.environ.pop(n, None)
         old_pinned = radar_mod.pinned_request
         try:
             if opt_in:
@@ -424,6 +431,11 @@ class RadarFakeIpDns(unittest.TestCase):
                 os.environ.pop("FCFS_ALLOW_FAKE_IP_DNS", None)
             else:
                 os.environ["FCFS_ALLOW_FAKE_IP_DNS"] = old_env
+            for n, v in old_proxy.items():
+                if v is None:
+                    os.environ.pop(n, None)
+                else:
+                    os.environ[n] = v
 
     def test_fake_ip_rejected_by_default_with_hint(self):
         with self.assertRaises(RadarError) as ctx:
@@ -477,6 +489,9 @@ class RadarConfigTests(unittest.TestCase):
             env_text = fh.read()
         self.assertIn("# FCFS_ALLOW_FAKE_IP_DNS=1", env_text)
         self.assertIn("198.18.0.0/15", env_text)
+        # VM ber-proxy: systemd tidak mewarisi env shell.
+        self.assertIn("# https_proxy=", env_text)
+        self.assertIn("TIDAK mewarisi", env_text)
 
 
 if __name__ == "__main__":

@@ -4,12 +4,16 @@
   "mode": "generic",
   "contract": "0x0000000000000000000000000000000000000000",
   "function_signature": "mint(uint256)",
-  "args": [1],
+  "args": [
+    1
+  ],
   "value_wei": 10000000000000000,
   "max_value_wei": 20000000000000000,
   "gas_limit": 0,
   "max_fee_per_gas_wei": 50000000000,
+  "fee_flex_percent": 100,
   "max_total_fee_wei": 20000000000000000,
+  "max_total_cost_wei": 0,
   "max_priority_fee_wei": 0,
   "open_time": "2027-01-01T12:00:00+07:00",
   "poll_interval_seconds": 0.5,

@@ -8,20 +8,26 @@ terhadap hostname asli (SNI + sertifikat), jadi pinning tidak
 melemahkan TLS: IP penyerang tanpa sertifikat valid untuk hostname
 itu tetap ditolak handshake.
 
-Jalur proxy resmi (opt-in eksplisit FCFS_ALLOW_PROXY=1): di jaringan
-yang DNS lokalnya fake-IP (198.18.0.0/15) dan egress wajib lewat
-proxy HTTP mesin (http_proxy/https_proxy), koneksi direct ke IP
-fake-IP bukan server TLS tujuan (WRONG_VERSION_NUMBER). Dengan
-opt-in itu request HTTPS dibuka lewat HTTP CONNECT ke proxy env:
-proxy yang me-resolve hostname publik tujuan, lalu TLS end-to-end
-tetap SNI + verifikasi sertifikat hostname asli + ALPN http/1.1 di
-dalam tunnel, jadi proxy tidak bisa membaca/mengubah isi request
-(API key tetap di dalam TLS) dan sertifikat salah tetap ditolak.
-Tanpa opt-in, proxy env diabaikan total dan jalur direct terpin
-seperti semula (fake-IP tetap ditolak kecuali opt-in fake-IP
-tersendiri). Proxy tidak valid/gagal = fail closed, TIDAK fallback
-direct. NO_PROXY dihormati. Target http polos tidak pernah lewat
-proxy (isi request tidak terenkripsi).
+Jalur proxy resmi: di jaringan yang DNS lokalnya fake-IP
+(198.18.0.0/15, khas VM ber-proxy) dan egress wajib lewat proxy
+HTTP mesin (https_proxy/HTTPS_PROXY), koneksi direct ke IP fake-IP
+bukan server TLS tujuan (WRONG_VERSION_NUMBER) dan anti-rebinding
+menolaknya. Karena itu deteksi otomatis yang aman: DNS target
+fake-IP + proxy env terpasang = request HTTPS dibuka lewat HTTP
+CONNECT ke proxy env itu (proxy me-resolve hostname publik tujuan,
+TLS end-to-end tetap SNI + verifikasi sertifikat hostname asli +
+ALPN http/1.1 di dalam tunnel, jadi proxy tidak bisa
+membaca/mengubah isi request, API key tetap di dalam TLS, dan
+sertifikat salah tetap ditolak). DNS target publik = jalur direct
+terpin seperti semula, proxy env diabaikan. FCFS_ALLOW_PROXY=1
+memaksa jalur proxy walau DNS publik; FCFS_ALLOW_PROXY=0 mematikan
+deteksi otomatis (fake-IP lalu ditolak dengan langkah perbaikan,
+kecuali opt-in FCFS_ALLOW_FAKE_IP_DNS=1 untuk jaringan fake-IP
+sendiri yang dipercaya). Proxy tidak valid/gagal = fail closed,
+TIDAK fallback direct, error menyebut langkah perbaikan.
+NO_PROXY dihormati. Target http polos tidak pernah lewat proxy
+(isi request tidak terenkripsi). Nilai proxy env tidak pernah
+dicetak (bisa memuat kredensial).
 
 Redirect tidak pernah diikuti: status 3xx dikembalikan apa adanya
 ke pemanggil (yang menolaknya), bukan dikejar ke host lain.
@@ -34,7 +40,9 @@ import socket
 import ssl
 from urllib.parse import unquote, urlsplit
 
-from .config import resolve_public_url, validate_url
+from .config import (FAKE_IP_NET, SafetyError,
+                     fake_ip_fix_hint, resolve_public_url,
+                     validate_url)
 
 _LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 _PROXY_ENV = ("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy")
@@ -89,14 +97,11 @@ def _no_proxy_match(host, port):
     return False
 
 
-def proxy_url_for(url):
-    """URL proxy env yang berlaku untuk url, atau None.
+def proxy_env_candidate(url):
+    """Proxy env yang berlaku untuk url, atau None (tanpa opt-in).
 
-    Hanya bila operator eksplisit FCFS_ALLOW_PROXY=1, target https,
-    bukan host lokal, dan tidak kena NO_PROXY. Nilai proxy tidak
-    pernah dicetak (bisa memuat kredensial)."""
-    if os.environ.get("FCFS_ALLOW_PROXY") != "1":
-        return None
+    Target wajib https, bukan host lokal, tidak kena NO_PROXY.
+    Nilai proxy tidak pernah dicetak (bisa memuat kredensial)."""
     parts = urlsplit(str(url).strip())
     host = (parts.hostname or "").lower()
     if parts.scheme != "https" or not host or host in _LOCAL_HOSTS:
@@ -111,18 +116,106 @@ def proxy_url_for(url):
     return None
 
 
+def proxy_url_for(url):
+    """Proxy env yang DIPAKSA operator (FCFS_ALLOW_PROXY=1), atau None.
+
+    Deteksi otomatis fake-IP ada di plan_route(); fungsi ini hanya
+    jalur paksa eksplisit."""
+    if os.environ.get("FCFS_ALLOW_PROXY") != "1":
+        return None
+    return proxy_env_candidate(url)
+
+
+def _is_fake_ip(ip_text):
+    try:
+        return ipaddress.ip_address(ip_text) in FAKE_IP_NET
+    except ValueError:
+        return False
+
+
+def plan_route(url, kind="rpc", allow_local=False, resolver=None,
+               pinned_ips=None):
+    """Tentukan jalur koneksi. Return (proxy_url, pinned_ips, mode).
+
+    mode: "proxy-paksa" (FCFS_ALLOW_PROXY=1), "proxy-otomatis"
+    (DNS fake-IP + proxy env VM terdeteksi), "fake-ip-direct"
+    (opt-in FCFS_ALLOW_FAKE_IP_DNS=1), "direct" (DNS publik terpin),
+    "lokal". Fake-IP tanpa proxy env dan tanpa opt-in = SafetyError
+    berisi langkah perbaikan, tidak gagal diam."""
+    forced = proxy_url_for(url)
+    if forced is not None:
+        return forced, [], "proxy-paksa"
+    parts = urlsplit(str(url).strip())
+    host = (parts.hostname or "").lower()
+    if host in _LOCAL_HOSTS:
+        return None, list(pinned_ips or []), "lokal"
+    if pinned_ips is not None:
+        ips = list(pinned_ips)
+    else:
+        ips = resolve_public_url(url, kind, allow_local=allow_local,
+                                 resolver=resolver,
+                                 allow_fake_ip_probe=True)
+    if ips and any(_is_fake_ip(ip) for ip in ips):
+        candidate = None
+        if os.environ.get("FCFS_ALLOW_PROXY") != "0":
+            candidate = proxy_env_candidate(url)
+        if candidate is not None:
+            # VM ber-proxy: DNS lokal fake-IP tidak dipakai sama
+            # sekali, proxy yang me-resolve hostname publik.
+            return candidate, [], "proxy-otomatis"
+        if os.environ.get("FCFS_ALLOW_FAKE_IP_DNS") == "1":
+            return None, ips, "fake-ip-direct"
+        raise SafetyError(
+            "host %s (%s) resolve ke IP fake-IP %s; ditolak "
+            "(anti DNS rebinding ke internal)%s"
+            % (host, kind, ips[0], fake_ip_fix_hint()))
+    return None, ips, "direct"
+
+
+def network_mode_note(url, kind="opensea-api", resolver=None):
+    """Catatan mode jaringan untuk log startup (tanpa nilai proxy).
+
+    Hanya probe resolusi DNS, tidak konek. Gagal probe dilaporkan
+    apa adanya + langkah perbaikan, bukan diam."""
+    try:
+        _proxy, ips, mode = plan_route(url, kind=kind,
+                                       resolver=resolver)
+    except Exception as err:
+        return ("jaringan: probe DNS gagal/ditolak (%s); ronde "
+                "berikutnya akan gagal dengan sebab yang sama "
+                "sampai diperbaiki" % err)
+    if mode == "proxy-otomatis":
+        return ("jaringan: DNS fake-IP + proxy env VM terdeteksi -> "
+                "jalur proxy CONNECT otomatis (TLS tetap hostname "
+                "asli, nilai proxy tidak dicetak); matikan dengan "
+                "FCFS_ALLOW_PROXY=0")
+    if mode == "proxy-paksa":
+        return ("jaringan: jalur proxy CONNECT dipaksa "
+                "FCFS_ALLOW_PROXY=1 (TLS tetap hostname asli)")
+    if mode == "fake-ip-direct":
+        return ("jaringan: DNS fake-IP direct via opt-in "
+                "FCFS_ALLOW_FAKE_IP_DNS=1 (hanya jaringan sendiri "
+                "yang dipercaya)")
+    return "jaringan: DNS publik, jalur direct terpin (%d IP)" % len(ips)
+
+
 def _parse_proxy(proxy_url):
     try:
         parts = urlsplit(str(proxy_url).strip())
         port = parts.port
     except ValueError as err:
-        raise PinnedHttpError("URL proxy env tidak valid; ditolak",
-                              kind="proxy") from err
+        raise PinnedHttpError(
+            "URL proxy env tidak valid; ditolak. Perbaikan: isi "
+            "https_proxy=http://host:port dari proxy resmi VM/mesin "
+            "(nilai jangan dibagikan/dicetak)",
+            kind="proxy") from err
     host = (parts.hostname or "").lower()
     if (parts.scheme != "http" or not host or parts.fragment
             or parts.path not in ("", "/") or parts.query):
         raise PinnedHttpError(
-            "proxy env wajib http://host:port polos; ditolak",
+            "proxy env wajib http://host:port polos; ditolak. "
+            "Perbaikan: skema socks5/https proxy tidak didukung, "
+            "pakai proxy HTTP resmi VM (https_proxy=http://host:port)",
             kind="proxy")
     if port is not None and not (0 < port < 65536):
         raise PinnedHttpError("port proxy env tidak valid; ditolak",
@@ -147,7 +240,10 @@ def _proxy_ips(proxy_host, proxy_port, proxy_resolver):
                         proto=socket.IPPROTO_TCP)
     except Exception as err:
         raise PinnedHttpError(
-            "resolusi host proxy gagal (%s); ditolak" % err,
+            "resolusi host proxy gagal (%s); ditolak. Perbaikan: "
+            "cek https_proxy menunjuk proxy resmi VM yang hidup, "
+            "atau kosongkan proxy env + FCFS_ALLOW_PROXY=0 bila "
+            "memang direct" % err,
             kind="proxy") from err
     ips = []
     for info in infos or []:
@@ -202,7 +298,9 @@ def _connect_via_proxy(proxy_url, host, port, timeout, connect,
                     or int(fields[1]) != 200:
                 raise PinnedHttpError(
                     "proxy menolak CONNECT ke %s (%s); ditolak, "
-                    "tidak fallback direct"
+                    "tidak fallback direct. Perbaikan: cek proxy "
+                    "resmi VM mengizinkan CONNECT ke host itu dan "
+                    "NO_PROXY tidak salah isi"
                     % (authority, status_line[:80]), kind="proxy")
             if leftover:
                 # Byte sebelum ClientHello kita bukan bagian TLS
@@ -227,7 +325,10 @@ def _connect_via_proxy(proxy_url, host, port, timeout, connect,
                     pass
             continue
     raise PinnedHttpError(
-        "proxy tidak terjangkau (%s); ditolak, tidak fallback direct"
+        "proxy tidak terjangkau (%s); ditolak, tidak fallback "
+        "direct. Perbaikan: cek https_proxy proxy resmi VM hidup "
+        "dan terpasang di proses ini (systemd tidak mewarisi env "
+        "shell), atau FCFS_ALLOW_PROXY=0 bila memang direct"
         % last_err, kind="proxy")
 
 
@@ -242,9 +343,10 @@ def pinned_request(url, method="GET", headers=None, body=None,
     bila None, resolve+validasi dilakukan di sini, sekali.
     connector/tls_wrapper hanya untuk tes offline.
 
-    Bila FCFS_ALLOW_PROXY=1 dan proxy env berlaku (lihat
-    proxy_url_for), target https dibuka lewat CONNECT proxy dan DNS
-    lokal target tidak dipakai sama sekali; TLS tetap hostname asli.
+    Jalur ditentukan plan_route(): FCFS_ALLOW_PROXY=1 memaksa
+    CONNECT proxy; DNS fake-IP + proxy env VM otomatis CONNECT
+    (DNS lokal target tidak dipakai); DNS publik direct terpin.
+    TLS selalu hostname asli.
     """
     validate_url(url, kind, allow_local=allow_local)
     parts = urlsplit(url.strip())
@@ -256,17 +358,16 @@ def pinned_request(url, method="GET", headers=None, body=None,
         path += "?" + parts.query
 
     connect = connector or _default_connector
-    proxy_url = proxy_url_for(url)
+    proxy_url, route_ips, _mode = plan_route(
+        url, kind=kind, allow_local=allow_local, resolver=resolver,
+        pinned_ips=pinned_ips)
     if proxy_url is not None:
         # Satu jalur saja: tunnel proxy. Gagal = fail closed.
         attempts = [None]
-    elif pinned_ips is not None:
-        attempts = list(pinned_ips)
     elif host in _LOCAL_HOSTS:
         attempts = ["::1" if host == "::1" else "127.0.0.1"]
     else:
-        attempts = resolve_public_url(url, kind, allow_local=allow_local,
-                                      resolver=resolver)
+        attempts = route_ips
     if not attempts:
         raise PinnedHttpError(
             "tidak ada IP terpin untuk host %s; ditolak" % host,
@@ -322,8 +423,12 @@ def pinned_request(url, method="GET", headers=None, body=None,
             # Sertifikat tidak cocok untuk hostname ini: fail closed,
             # jangan coba IP/jalur berikutnya (bisa jadi penyerang).
             raise PinnedHttpError(
-                "TLS %s untuk host %s gagal verifikasi: %s; ditolak"
-                % (kind, host, err), kind="tls") from err
+                "TLS %s untuk host %s gagal verifikasi: %s; ditolak. "
+                "Perbaikan: jangan bypass verifikasi; bila ini VM "
+                "fake-IP, pakai jalur proxy env (otomatis saat "
+                "fake-IP, atau FCFS_ALLOW_PROXY=1) bukan direct "
+                "ke IP fake-IP" % (kind, host, err),
+                kind="tls") from err
         except (OSError, http.client.HTTPException) as err:
             last_err = err
             if proxy_url is not None:

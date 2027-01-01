@@ -21,6 +21,9 @@ from dataclasses import dataclass
 from urllib.parse import quote
 
 from .abi import decode_address_word, decode_words, encode_call
+from .chains import (CHAIN_ID_BY_NAME, ChainError,
+                     normalize_chain_name, parse_opensea_link,
+                     resolve_chain as _resolve_chain_registry)
 from .config import (ALLOWED_OPENSEA_API_KEY_ENVS, SafetyError,
                      check_calldata_safety, validate_slug)
 from .pinned_http import pinned_request
@@ -28,12 +31,9 @@ from .rpc import RpcError
 
 ZERO_ADDR = "0x" + "0" * 40
 
-# Nama chain API OpenSea -> chain_id untuk pencocokan deployment.
-CHAIN_ID_BY_NAME = {
-    "ethereum": 1, "optimism": 10, "polygon": 137, "base": 8453,
-    "arbitrum": 42161, "ink": 57073, "zora": 7777777, "blast": 81457,
-    "avalanche": 43114, "sepolia": 11155111, "ink-sepolia": 763373,
-}
+# Nama chain API OpenSea -> chain_id: satu registry di chains.py,
+# dipakai bot/quick/hide/watcher/radar supaya chain target selalu
+# mengikuti link/API, tidak terkunci ke satu chain.
 
 
 def select_deployment(contracts, chain="", contract="", chain_id=None):
@@ -51,7 +51,7 @@ def select_deployment(contracts, chain="", contract="", chain_id=None):
         if not _ADDR_RE.match(addr):
             continue
         items.append({"address": addr,
-                      "chain": (c.get("chain") or "").lower()})
+                      "chain": normalize_chain_name(c.get("chain"))})
     if not items:
         raise SeaDropError("tidak ada deployment kontrak valid dari API")
     chosen = items
@@ -65,7 +65,7 @@ def select_deployment(contracts, chain="", contract="", chain_id=None):
             raise SeaDropError(
                 "kontrak pilihan %s tidak ada di deployment koleksi: %s"
                 % (contract, _deployment_list(items)))
-    want_chain = (chain or "").lower()
+    want_chain = normalize_chain_name(chain)
     if want_chain:
         chosen = [c for c in chosen if c["chain"] == want_chain]
         if not chosen:
@@ -316,9 +316,9 @@ def normalize_collection_input(value: str) -> str:
     return validate_slug(text)
 
 
-def resolve_slug(slug: str, api_key_env: str, fetcher=None,
-                 chain_id=None, contract="") -> str:
-    """Slug -> alamat kontrak NFT via OpenSea API v2 (butuh API key).
+def fetch_collection_payload(slug: str, api_key_env: str,
+                             fetcher=None) -> dict:
+    """Payload koleksi OpenSea API v2 untuk slug (butuh API key).
 
     Nama env dikunci daftar resmi: config jahat tidak bisa menunjuk
     FCFS_PRIVATE_KEY sebagai "API key" lalu mengirimnya ke API.
@@ -331,16 +331,18 @@ def resolve_slug(slug: str, api_key_env: str, fetcher=None,
                                 sorted(ALLOWED_OPENSEA_API_KEY_ENVS)))
     slug = normalize_collection_input(slug)
     if _ADDR_RE.match(slug):
-        return slug
+        raise SeaDropError(
+            "alamat kontrak polos tidak membawa chain; tempel link "
+            "item OpenSea (chain+kontrak) atau link/slug koleksi "
+            "supaya chain di-resolve dari API")
     api_key = os.environ.get(api_key_env, "")
-    if not api_key:
+    if not api_key and fetcher is None:
         raise SeaDropError(
             "collection_slug butuh OpenSea API key di env %s (API v2 "
             "OpenSea memang mewajibkan key; tidak ada jalur resmi "
-            "tanpa key). Alternatif tanpa key: isi field contract "
-            "dengan alamat kontrak NFT dari halaman koleksi OpenSea "
-            "(bagian detail kontrak) atau tempel alamatnya ke "
-            "collection_slug" % api_key_env)
+            "tanpa key). Alternatif tanpa key: tempel link item "
+            "OpenSea (chain+kontrak dari link) atau isi --chain + "
+            "contract eksplisit" % api_key_env)
     url = "https://api.opensea.io/api/v2/collections/%s" \
         % quote(slug, safe="-_")
     if fetcher is None:
@@ -355,19 +357,138 @@ def resolve_slug(slug: str, api_key_env: str, fetcher=None,
                     "API OpenSea membalas HTTP %d" % status)
             return json.loads(raw.decode())
     payload = fetcher(url, api_key)
+    if not isinstance(payload, dict):
+        raise SeaDropError("respons API koleksi bukan object")
+    return payload
+
+
+def resolve_slug_deployment(slug: str, api_key_env: str, fetcher=None,
+                            chain="", chain_id=None, contract=""):
+    """Slug -> deployment terpilih {address, chain} dari API.
+
+    Chain mengikuti deployment target: satu deployment langsung
+    dipakai; banyak deployment wajib dipersempit chain/contract/
+    chain_id eksplisit sampai tepat satu (tidak dipilih diam-diam,
+    tidak jatuh ke chain bawaan)."""
+    payload = fetch_collection_payload(slug, api_key_env, fetcher)
     try:
         chosen, _items = select_deployment(
-            payload.get("contracts") or [], contract=contract,
-            chain_id=chain_id)
+            payload.get("contracts") or [], chain=chain,
+            contract=contract, chain_id=chain_id)
     except SeaDropError as err:
         raise SeaDropError("slug %r: %s" % (slug, err)) from err
-    return chosen["address"]
+    return chosen
+
+
+def resolve_slug(slug: str, api_key_env: str, fetcher=None,
+                 chain_id=None, contract="") -> str:
+    """Slug -> alamat kontrak NFT via OpenSea API v2 (butuh API key)."""
+    slug = normalize_collection_input(slug)
+    if _ADDR_RE.match(slug):
+        return slug
+    return resolve_slug_deployment(
+        slug, api_key_env, fetcher, chain_id=chain_id,
+        contract=contract)["address"]
+
+
+def apply_chain_target(cfg, chain_name="", chain_id=None, contract="",
+                       rpc_url=""):
+    """Terapkan chain target hasil resolve link/API ke config.
+
+    Mengisi chain_id + rpc_url (RPC operator menang, selain itu RPC
+    bawaan registry chain itu) + kontrak NFT, dan SeaDrop resmi
+    chain itu (alamat alt Somnia/MegaETH/GUNZ ikut, bukan standard
+    chain lain). Kontrak SeaDrop custom hanya dipertahankan bila
+    flag allow_unverified eksplisit menyala. Chain yang SeaDrop
+    resminya belum dikenal tetap ditolak require_known_* nanti,
+    kecuali flag unverified eksplisit sesudah verifikasi manual.
+    Return nama chain kanonis ('' bila hanya chain_id dikenal)."""
+    name = normalize_chain_name(chain_name)
+    try:
+        cid, rpc = _resolve_chain_registry(
+            name or chain_id, rpc_url or getattr(cfg, "rpc_url", ""))
+    except ChainError as err:
+        raise SeaDropError(str(err)) from err
+    if chain_id is not None and int(chain_id) != cid:
+        raise SeaDropError(
+            "chain target tidak cocok: link/API chain_id %d vs "
+            "pilihan %d; berhenti" % (cid, int(chain_id)))
+    cfg.chain_id = cid
+    cfg.rpc_url = rpc
+    if contract:
+        cfg.contract = contract
+    expected = KNOWN_SEADROP_BY_CHAIN_ID.get(cid)
+    if expected and not (
+            getattr(cfg, "allow_unverified_seadrop_contract", False)
+            and (cfg.seadrop_contract or "").lower()
+            != _SEADROP_STANDARD):
+        cfg.seadrop_contract = expected
+    return name
+
+
+def resolve_config_target(cfg, fetcher=None, chain="", contract="",
+                          rpc_url=""):
+    """Resolve chain+kontrak target config seadrop dari link/API.
+
+    Urutan sumber, tanpa menebak chain:
+    1. target_link item/assets: chain+kontrak langsung dari link
+       (pilihan eksplisit chain/contract wajib cocok bila diisi);
+    2. target_link koleksi/drop atau collection_slug: deployment
+       dari OpenSea API, dipersempit chain/contract/chain_id config
+       yang sudah terisi bila ada;
+    3. contract + chain/chain_id eksplisit config: pakai itu.
+    Return nama chain kanonis hasil resolve (bisa '' bila config
+    hanya membawa chain_id numerik tak dikenal registry).
+    """
+    parsed = {"slug": "", "chain": "", "contract": ""}
+    if getattr(cfg, "target_link", ""):
+        try:
+            parsed = parse_opensea_link(cfg.target_link)
+        except ChainError as err:
+            raise SeaDropError(str(err)) from err
+    slug = parsed.get("slug") or cfg.collection_slug
+    if slug and _ADDR_RE.match(slug):
+        contract = contract or slug
+        slug = ""
+    want_chain = normalize_chain_name(chain or parsed.get("chain"))
+    want_contract = contract or parsed.get("contract") or cfg.contract
+    if slug and want_chain and want_contract:
+        # Chain+kontrak sudah eksplisit dari link item/pilihan
+        # operator: tidak perlu API hanya untuk menebak ulang.
+        cfg.collection_slug = slug
+        return apply_chain_target(
+            cfg, want_chain, chain_id=cfg.chain_id or None,
+            contract=want_contract, rpc_url=rpc_url)
+    if slug:
+        # Slug koleksi: API yang menentukan deployment chain+kontrak.
+        # chain_id config yang sudah terisi hanya mempersempit,
+        # bukan mengunci diam-diam ke chain lain.
+        chosen = resolve_slug_deployment(
+            slug, cfg.opensea_api_key_env, fetcher,
+            chain=want_chain,
+            chain_id=cfg.chain_id or None,
+            contract=want_contract)
+        cfg.collection_slug = slug
+        return apply_chain_target(
+            cfg, chosen["chain"], chain_id=cfg.chain_id or None,
+            contract=chosen["address"], rpc_url=rpc_url)
+    if want_chain or cfg.chain_id:
+        return apply_chain_target(
+            cfg, want_chain, chain_id=cfg.chain_id or None,
+            contract=want_contract, rpc_url=rpc_url)
+    raise SeaDropError(
+        "chain target tidak bisa ditentukan: tempel link item "
+        "OpenSea (chain+kontrak), link/slug koleksi + API key "
+        "(chain dari API), atau isi chain/chain_id + contract "
+        "eksplisit; bot tidak menebak chain bawaan")
 
 
 def prepare_seadrop_mint(cfg, rpc, sender: str, log=print, fetcher=None,
                          now=None):
     """Return (to, data, value_wei, open_timestamp_or_None, drop)."""
     now = time.time() if now is None else now
+    if not cfg.chain_id:
+        resolve_config_target(cfg, fetcher=fetcher)
     require_known_seadrop_targets(cfg)
     nft = cfg.contract or resolve_slug(
         cfg.collection_slug, cfg.opensea_api_key_env, fetcher,
@@ -489,8 +610,12 @@ def probe_drop(cfg, rpc, nft_contract: str = "", fetcher=None) -> dict:
     kontrak tak dikenal — penolakan keras ada di jalur mint
     (prepare_seadrop_mint) dan rencana watcher.
     """
+    if not cfg.chain_id:
+        resolve_config_target(cfg, fetcher=fetcher,
+                              contract=nft_contract)
     nft = nft_contract or cfg.contract or resolve_slug(
-        cfg.collection_slug, cfg.opensea_api_key_env, fetcher)
+        cfg.collection_slug, cfg.opensea_api_key_env, fetcher,
+        chain_id=cfg.chain_id or None)
     drop = get_public_drop(rpc, cfg.seadrop_contract, nft)
     root = get_allowlist_root(rpc, cfg.seadrop_contract, nft)
     result = {
