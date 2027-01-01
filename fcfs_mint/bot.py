@@ -332,8 +332,18 @@ class MintBot:
                 # di sign() tetap gerbang keras.
                 for retry in range(4):
                     bump *= 1.25  # syarat replacement >= +10-12.5%
-                    raw = self.sign(to, data, value, nonce, gas_limit,
-                                    bump)
+                    try:
+                        raw = self.sign(to, data, value, nonce,
+                                        gas_limit, bump)
+                    except MintError as err:
+                        # Gagal sign speed-up (mis. bump menembus cap
+                        # fee): tx awal masih pending, outcome belum
+                        # pasti, bukan gagal final.
+                        raise MintError(
+                            "speed-up gagal sign (%s); tx awal %s "
+                            "masih pending, cek manual, outcome "
+                            "belum pasti" % (err, current_hash),
+                            kind="unknown") from err
                     try:
                         current_hash = self._send(raw)
                         break
@@ -350,7 +360,16 @@ class MintBot:
                                 "%s, tidak mint ulang membabi buta"
                                 % (nonce, current_hash),
                                 kind="unknown") from err
-                        raise
+                        # Speed-up gagal (termasuk underpriced sesudah
+                        # retry habis): tx awal masih pending dan
+                        # outcome-nya belum pasti. Bukan gagal final;
+                        # pemanggil wajib menahan budget/slot dan
+                        # tidak mint ulang membabi buta.
+                        raise MintError(
+                            "speed-up gagal (%s); tx awal %s masih "
+                            "pending, cek manual, outcome belum pasti"
+                            % (err, current_hash),
+                            kind="unknown") from err
                 pending_since = self.now()
                 self.log("pending terlalu lama, speed-up #%d: %s"
                          % (attempts, current_hash))

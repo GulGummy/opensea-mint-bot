@@ -19,7 +19,14 @@ gerbang sebelum satu transaksi pun dibuat:
   ditegakkan lagi oleh cap value + cap total fee MintBot;
 - state persisten + lock proses: drop yang sudah diklaim/dimint
   tidak dimint ulang sesudah restart; klaim basi yang hasil tx-nya
-  tidak diketahui TIDAK dicoba ulang otomatis (anti dobel).
+  tidak diketahui TIDAK dicoba ulang otomatis (anti dobel);
+- budget harian direservasi worst-case (harga mint + gas terburuk)
+  plus satu slot mint SEBELUM broadcast dan disimpan persisten:
+  tx unknown/timeout tetap memakan budget + slot (lintas hari,
+  sesudah restart) dan menghentikan kandidat lain ronde itu,
+  sampai outcome pasti sukses (reservasi jadi spent) atau gagal
+  final (reservasi dilepas; revert mencatat worst-case sebagai
+  spent karena gas pasti terbakar).
 
 Auto-mint mati secara bawaan. Mint sungguhan butuh config
 ``auto_mint: true`` DAN flag CLI ``--broadcast --yes`` sekaligus.
@@ -798,6 +805,26 @@ class NftRadar:
             day, {"mints": 0, "spent_usd": "0"})
         return day, daily
 
+    def _active_reservations(self):
+        """(jumlah slot, total USD) reservasi tx yang outcome-nya
+        belum pasti. Dihitung dari record drop persisten, bukan
+        bucket harian: tx unknown kemarin yang baru landing hari
+        ini tetap memakan budget + slot hari ini sampai outcome
+        pasti, termasuk sesudah restart."""
+        count = 0
+        total = Decimal(0)
+        for record in self.state.data["drops"].values():
+            if record.get("reservation_active"):
+                count += 1
+                total += _decimal(record.get("reserved_usd") or "0",
+                                  "reserved_usd")
+        return count, total
+
+    @staticmethod
+    def _close_reservation(record):
+        record["reservation_active"] = False
+        record["reservation_released"] = True
+
     def _mint_cfg(self, plan):
         cfg = self.cfg
         chain = plan["chain"]
@@ -912,13 +939,14 @@ class NftRadar:
             return {"status": "cooldown", "slug": plan["slug"],
                     "label": plan["slug"]}
         _day, daily = self._daily(now)
-        if int(daily.get("mints") or 0) >= cfg.max_mints_per_day:
+        reserved_slots, _reserved_usd = self._active_reservations()
+        if int(daily.get("mints") or 0) + reserved_slots \
+                >= cfg.max_mints_per_day:
             return {"status": "daily-limit", "slug": plan["slug"],
                     "label": plan["slug"]}
-        if _decimal(daily.get("spent_usd") or "0", "daily.spent") \
-                + cfg.cap_usd > cfg.daily_cap_usd:
-            return {"status": "daily-budget", "slug": plan["slug"],
-                    "label": plan["slug"]}
+        # Budget USD dicek persis sebelum klaim memakai worst-case
+        # kandidat ini + spent hari ini + reservasi tx unknown,
+        # bukan cap per transaksi yang terlalu kasar.
         if not self.private_key:
             raise RadarError("private key wallet agent tidak tersedia")
         mint_cfg, cap_native = self._mint_cfg(plan)
@@ -974,30 +1002,64 @@ class NftRadar:
                       "estimated_total_usd": str(worst_usd)}
             self._report_result(result)
             return result
-        # Klaim persisten SEBELUM broadcast: restart di tengah jalan
-        # tidak akan mint ulang drop yang sama.
+        # Reservasi budget worst-case + slot mint SEBELUM broadcast,
+        # satu save persisten dengan klaim: tx unknown/timeout atau
+        # restart di tengah jalan tidak melepas budget/slot ini dan
+        # kandidat berikutnya tidak bisa menembus budget harian.
+        _day, daily = self._daily(now)
+        reserved_slots, reserved_usd = self._active_reservations()
+        if int(daily.get("mints") or 0) + reserved_slots \
+                >= cfg.max_mints_per_day:
+            return {"status": "daily-limit", "slug": plan["slug"],
+                    "label": plan["slug"]}
+        if _decimal(daily.get("spent_usd") or "0", "daily.spent") \
+                + reserved_usd + worst_usd > cfg.daily_cap_usd:
+            return {"status": "daily-budget", "slug": plan["slug"],
+                    "label": plan["slug"]}
         record.update(status="claimed", attempts=attempts + 1,
                       claimed_at=now, updated_at=now,
                       wallet=self.sender, slug=plan["slug"],
-                      chain=plan["chain"], contract=plan["contract"])
+                      chain=plan["chain"], contract=plan["contract"],
+                      reservation_active=True,
+                      reservation_released=False,
+                      reserved_usd=str(worst_usd),
+                      reserved_at=now)
         self.state.save()
         try:
             result = bot.run(
                 dry_run=False,
                 skip_simulation_before_open=plan["start_time"] > now)
         except Exception as err:
+            # Ambigu sesudah broadcast = unknown: receipt timeout,
+            # hash tidak cocok, dan error RPC generik saat broadcast
+            # (tx bisa saja sudah masuk mempool). Reservasi budget
+            # + slot TIDAK dilepas sampai outcome pasti.
             unknown = getattr(err, "kind", "") == "unknown" or \
                 "cek manual" in str(err) or \
-                "receipt tidak muncul" in str(err)
+                "receipt tidak muncul" in str(err) or \
+                "broadcast gagal" in str(err)
+            reverted = "transaksi revert di chain" in str(err)
             record.update(
                 status="unknown" if unknown else "failed",
                 updated_at=self.now(),
                 error=str(err)[:300],
                 next_retry_at=self.now()
                 + cfg.retry_backoff_seconds * (attempts + 1))
-            if not unknown and attempts + 1 \
-                    >= cfg.max_attempts_per_drop:
-                record["status"] = "exhausted"
+            if not unknown:
+                # Gagal final: reservasi dilepas. Revert on-chain
+                # gasnya pasti terbakar walau jumlah persis tidak
+                # diketahui, jadi worst-case dicatat spent hari ini
+                # agar budget harian tidak bisa dilewati diam-diam;
+                # slot mint tetap dilepas (tidak ada mint).
+                self._close_reservation(record)
+                if reverted:
+                    _day, daily = self._daily(self.now())
+                    daily["spent_usd"] = str(
+                        _decimal(daily.get("spent_usd") or "0",
+                                 "daily.spent") + worst_usd)
+                    record["spent_usd"] = str(worst_usd)
+                if attempts + 1 >= cfg.max_attempts_per_drop:
+                    record["status"] = "exhausted"
             self.state.save()
             result = {"status": "unknown" if unknown else "error",
                       "slug": plan["slug"],
@@ -1006,11 +1068,14 @@ class NftRadar:
                       "wallet": self.sender, "error": str(err)[:300]}
             self._report_result(result)
             return result
+        # Sukses pasti: reservasi berubah jadi spent + slot mint
+        # terpakai hari outcome, tidak dihitung dobel.
         _day, daily = self._daily(self.now())
         daily["mints"] = int(daily.get("mints") or 0) + 1
         daily["spent_usd"] = str(
             _decimal(daily.get("spent_usd") or "0", "daily.spent")
             + worst_usd)
+        self._close_reservation(record)
         record.update(status="minted", updated_at=self.now(),
                       tx_hash=result.get("tx_hash", ""),
                       spent_usd=str(worst_usd))
@@ -1025,6 +1090,19 @@ class NftRadar:
     def _recover_claims(self, now):
         changed = False
         for key, record in self.state.data["drops"].items():
+            # Record lama (sebelum reservasi ada) yang claimed/
+            # unknown: outcome belum pasti, jadi pasang reservasi
+            # sebesar cap per transaksi + slot sampai ada outcome
+            # pasti. Tanpa ini budget harian bisa dilewati tx lama
+            # yang baru landing.
+            if record.get("status") in ("claimed", "unknown") \
+                    and not record.get("reservation_active") \
+                    and not record.get("reservation_released"):
+                record.update(reservation_active=True,
+                              reserved_usd=str(self.cfg.cap_usd),
+                              reserved_at=record.get("claimed_at")
+                              or now)
+                changed = True
             if record.get("status") == "claimed" \
                     and now - float(record.get("claimed_at") or now) \
                     > 3600:
@@ -1110,8 +1188,11 @@ class NftRadar:
                     self.log("[radar %s] skip: %s"
                              % (plan["slug"], err))
             results.append(result)
-            if result.get("status") == "success":
-                break  # satu mint per ronde: nonce/budget aman
+            if result.get("status") in ("success", "unknown"):
+                # Satu mint per ronde; tx unknown menghentikan
+                # kandidat lain ronde ini karena budget + slotnya
+                # masih tereservasi dan outcome belum pasti.
+                break
         self.log("radar ronde selesai: %d drop dilihat, %d kandidat "
                  "lolos filter" % (len(items), len(plans)))
         return {"seen": len(items), "candidates": plans,

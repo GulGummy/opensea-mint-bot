@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.5.1 — 2027-01-01
+
+- NFT Radar: budget harian tidak bisa lagi dilewati tx unknown.
+  Sebelum broadcast, worst-case (harga mint + gas terburuk) dan
+  satu slot mint direservasi persisten di state; tx unknown/timeout
+  (termasuk speed-up gagal dan error RPC generik saat broadcast)
+  menahan reservasi lintas hari dan sesudah restart, menghentikan
+  kandidat lain ronde itu, dan tidak dicoba ulang. Sukses mengubah
+  reservasi jadi spent + slot terpakai; gagal final melepasnya
+  (revert on-chain mencatat worst-case sebagai spent karena gas
+  terbakar). Record claimed/unknown lama tanpa reservasi dipasangi
+  reservasi sebesar cap per transaksi saat recovery.
+- Tes regresi unknown/timeout/retry/restart: reservasi budget dan
+  slot, stop ronde, lintas hari, revert lalu retry sukses.
+
 ## 1.5.0 — 2027-01-01
 
 - NFT Radar OpenSea (`python3 -m fcfs_mint.radar`): jalan sendiri

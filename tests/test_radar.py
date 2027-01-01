@@ -83,6 +83,29 @@ class FakeApi:
                 "intervals": [{"sales": 5}]}
 
 
+class TwoDropApi(FakeApi):
+    """Dua drop beda nama/kontrak, dua-duanya lolos filter."""
+
+    def __init__(self):
+        super().__init__(rows=[{"collection_slug": "contoh-drop"},
+                               {"collection_slug": "drop-kedua"}])
+
+    def drop(self, slug):
+        data = super().drop(slug)
+        if slug == "drop-kedua":
+            data["contract_address"] = "0x" + "33" * 20
+            data["collection_name"] = "Drop Kedua"
+        return data
+
+    def collection(self, slug):
+        data = super().collection(slug)
+        if slug == "drop-kedua":
+            data["name"] = "Drop Kedua"
+            data["contracts"] = [{"address": "0x" + "33" * 20,
+                                  "chain": "ethereum"}]
+        return data
+
+
 def radar_cfg(state_file, **kw):
     base = dict(
         chains=["ethereum"], poll_interval_seconds=5,
@@ -140,6 +163,11 @@ class RadarFlow(unittest.TestCase):
         record = list(state["drops"].values())[0]
         self.assertEqual(record["status"], "minted")
         self.assertTrue(record["tx_hash"])
+        self.assertFalse(record["reservation_active"])
+        daily = list(state["daily"].values())[0]
+        self.assertEqual(daily["mints"], 1)
+        self.assertEqual(float(daily["spent_usd"]),
+                         float(record["spent_usd"]))
         self.assertEqual(oct(os.stat(self.state_file).st_mode)[-3:],
                          "600")
         # Restart + momentum naik lagi: state mencegah mint dobel.
@@ -235,6 +263,101 @@ class RadarFlow(unittest.TestCase):
             saved = json.load(fh)
         self.assertEqual(saved["drops"]["ethereum:%s:contoh-drop" % NFT.lower()]["status"], "unknown")
         self.assertEqual(self.rpc.sent, [])
+        # Record lama tanpa reservasi: outcome belum pasti, jadi
+        # reservasi cap + slot dipasang agar budget tidak dilewati.
+        record = saved["drops"]["ethereum:%s:contoh-drop" % NFT.lower()]
+        self.assertTrue(record["reservation_active"])
+        self.assertEqual(record["reserved_usd"], "3")
+
+    def _unknown_radar(self, cfg):
+        self.api = TwoDropApi()
+        self.api.price = 500_000_000_000_000  # $1.50 di harga $3000
+        self.rpc.public_drop = (self.api.price, NOW - 3600,
+                                NOW + 86400, 5, 1000, 1)
+        self.rpc.receipts = [None] * 3000  # receipt timeout: unknown
+        return self.make(cfg=cfg)
+
+    def test_unknown_reserves_budget_stops_round_and_restart(self):
+        cfg = radar_cfg(self.state_file, gas_limit=20000,
+                        max_daily_usd="3", max_mints_per_day=3)
+        out = self.run_radar(self._unknown_radar(cfg))
+        # Tx unknown: kandidat lain ronde ini tidak disentuh.
+        self.assertEqual([r["status"] for r in out["results"]],
+                         ["unknown"])
+        sent_after_unknown = len(self.rpc.sent)
+        self.assertGreaterEqual(sent_after_unknown, 1)
+        with open(self.state_file) as fh:
+            state = json.load(fh)
+        record = [r for r in state["drops"].values()
+                   if r.get("status") == "unknown"][0]
+        self.assertTrue(record["reservation_active"])
+        self.assertGreater(float(record["reserved_usd"]), 1.5)
+        daily = list(state["daily"].values())[0]
+        self.assertEqual(daily["mints"], 0)
+        self.assertEqual(float(daily["spent_usd"]), 0)
+        # Restart + hari berikutnya: reservasi tetap memakan budget,
+        # drop unknown tidak dicoba ulang, kandidat kedua ditolak
+        # budget walau spent hari baru masih nol.
+        self.now[0] += 90000
+        self.api.supply = 130
+        self.api.owners = 65
+        orig_drop = self.api.drop
+
+        def later_drop(slug):
+            data = orig_drop(slug)
+            data["stages"][0]["end_time"] = NOW + 200000
+            return data
+        self.api.drop = later_drop
+        self.rpc.public_drop = (self.api.price, NOW - 3600,
+                                NOW + 200000, 5, 1000, 1)
+        self.rpc.receipts = []
+        out = self.run_radar(self.make(cfg=cfg))
+        self.assertEqual([r["status"] for r in out["results"]],
+                         ["skipped-unknown", "daily-budget"])
+        self.assertEqual(len(self.rpc.sent), sent_after_unknown)
+
+    def test_unknown_reserves_daily_slot(self):
+        cfg = radar_cfg(self.state_file, gas_limit=20000,
+                        max_daily_usd="9", max_mints_per_day=1)
+        out = self.run_radar(self._unknown_radar(cfg))
+        self.assertEqual([r["status"] for r in out["results"]],
+                         ["unknown"])
+        sent_after_unknown = len(self.rpc.sent)
+        self.rpc.receipts = []
+        out = self.run_radar(self.make(cfg=cfg))
+        self.assertEqual([r["status"] for r in out["results"]],
+                         ["skipped-unknown", "daily-limit"])
+        self.assertEqual(len(self.rpc.sent), sent_after_unknown)
+
+    def test_revert_final_releases_slot_counts_spent_then_retry(self):
+        cfg = radar_cfg(self.state_file, gas_limit=20000)
+        self.rpc.receipts = [{"status": "0x0", "blockNumber": "0x7b"}]
+        out = self.run_radar(self.make(cfg=cfg))
+        self.assertEqual(out["results"][0]["status"], "error")
+        with open(self.state_file) as fh:
+            state = json.load(fh)
+        record = list(state["drops"].values())[0]
+        self.assertEqual(record["status"], "failed")
+        self.assertFalse(record["reservation_active"])
+        daily = list(state["daily"].values())[0]
+        self.assertEqual(daily["mints"], 0)
+        # Gas revert pasti terbakar: worst-case dicatat spent.
+        self.assertGreater(float(daily["spent_usd"]), 0)
+        # Retry sesudah backoff: reservasi baru, sukses mengubahnya
+        # jadi spent + slot, tidak dihitung dobel sebagai reservasi.
+        self.now[0] += 301
+        out = self.run_radar(self.make(cfg=cfg))
+        self.assertEqual(out["results"][0]["status"], "success")
+        with open(self.state_file) as fh:
+            state = json.load(fh)
+        record = list(state["drops"].values())[0]
+        self.assertEqual(record["status"], "minted")
+        self.assertFalse(record["reservation_active"])
+        daily = list(state["daily"].values())[0]
+        self.assertEqual(daily["mints"], 1)
+        self.assertAlmostEqual(float(daily["spent_usd"]),
+                               2 * float(record["spent_usd"]),
+                               places=9)
 
     def test_webhook_only_result(self):
         cfg = radar_cfg(self.state_file,

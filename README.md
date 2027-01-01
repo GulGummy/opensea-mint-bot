@@ -418,8 +418,14 @@ State persisten (`state_file`, izin 600) menyimpan snapshot momentum,
 klaim sebelum broadcast, hasil mint, dan budget harian; lock proses
 mencegah dua radar mint dobel. Klaim basi sesudah restart yang hasil
 tx-nya tidak diketahui ditandai `unknown` dan tidak dicoba ulang
-otomatis. Log/webhook hanya melaporkan hasil mint (sukses/gagal/
-unknown), bukan spam kandidat; `--verbose` menampilkan alasan skip.
+otomatis. Sebelum broadcast, budget worst-case (harga mint + gas
+terburuk) dan satu slot mint direservasi di state: tx unknown/timeout
+tetap memakan budget + slot itu (lintas hari, sesudah restart) dan
+menghentikan kandidat lain ronde itu sampai outcome pasti sukses
+(reservasi jadi spent) atau gagal final (reservasi dilepas; revert
+mencatat worst-case sebagai spent karena gas terbakar). Log/webhook
+hanya melaporkan hasil mint (sukses/gagal/unknown), bukan spam
+kandidat; `--verbose` menampilkan alasan skip.
 
 Hidup lagi setelah restart memakai template systemd user di
 `deploy/systemd/fcfs-nft-radar.service` (watchdog `sd_notify`,

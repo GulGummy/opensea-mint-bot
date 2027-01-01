@@ -230,6 +230,12 @@ Persistent state (`state_file`, mode `600`) stores momentum snapshots,
 pre-broadcast claims, mint results, and the daily budget; a process
 lock prevents two radars double-minting. A stale claim after restart
 with unknown tx outcome is marked `unknown` and never auto-retried.
+Before broadcast, the worst-case budget (mint price + worst-case gas)
+and one mint slot are reserved in state: an unknown/timed-out tx keeps
+consuming that budget and slot (across days and restarts) and stops
+other candidates that round until the outcome is certainly success
+(reservation becomes spent) or final failure (reservation released; an
+on-chain revert records the worst case as spent because gas burned).
 Log/webhook report mint results only; `--verbose` shows skip reasons.
 
 Restart survival uses the systemd user template in
