@@ -2,9 +2,11 @@
 // (dihapus setelah dibaca). Sesi TIDAK auto-approve: butuh approve-wc.json
 // {origin,expiresAt} cocok dengan url proposer. Semua sign/tx lewat gate.js
 // terikat origin peer. Lihat gate.js untuk format approval.
-process.env.GLOBAL_AGENT_HTTPS_PROXY=process.env.https_proxy||process.env.HTTPS_PROXY||'';
-process.env.GLOBAL_AGENT_HTTP_PROXY=process.env.http_proxy||process.env.HTTP_PROXY||'';
-try{require('global-agent').bootstrap();}catch{}
+// No HTTP(S) proxy: a proxy would resolve/connect on our behalf and
+// defeat DNS pinning of the RPC transport. Fail closed instead of
+// silently bypassing the pinned transport.
+if(process.env.https_proxy||process.env.HTTPS_PROXY||process.env.http_proxy||process.env.HTTP_PROXY)
+ throw new Error('STOP proxy env terpasang: signer menolak jalan karena proxy mengalahkan DNS pinning RPC; unset http_proxy/https_proxy');
 const fs=require('fs'),path=require('path');
 const SignClient=require('@walletconnect/sign-client').default;
 const {ethers}=require('ethers');
@@ -14,6 +16,7 @@ const wcstore=require('./wc-storage');
 const DAEMON=process.argv.includes('--daemon')||process.env.AGENT_WALLET_WC_DAEMON==='1';
 const validate=require('./validate');
 const autoPolicy=require('./auto-policy');
+const pinnedRpc=require('./pinned-rpc');
 // Log redaction: never print WalletConnect request params, session
 // topics, pairing URIs, signatures or message hashes. Error text is
 // scrubbed of long hex / wc: URIs before it reaches the log file.
@@ -104,7 +107,7 @@ async function conduitExtra(cid,provider,extraKeys,opts){
   log('request',chainId,request.method);
   try{
    if(!CHAINS[chainId]&&request.method!=='personal_sign')throw new Error('chain tidak didukung '+chainId);
-   const provider=CHAINS[chainId]?new ethers.JsonRpcProvider(CHAINS[chainId],Number(chainId.split(':')[1])):null;
+   const provider=CHAINS[chainId]?pinnedRpc.createPinnedProvider(ethers,CHAINS[chainId],Number(chainId.split(':')[1])):null; // seluruh RPC signer lewat transport DNS-pinned; gagal = request ditolak, operator manual, tidak fallback hostname biasa
    const wallet=provider?baseWallet.connect(provider):baseWallet;
    let result;
    const cid=Number(chainId.split(':')[1]);

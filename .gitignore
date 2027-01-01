@@ -28,3 +28,6 @@ node_modules/
 __pycache__/
 *.pyc
 .DS_Store
+
+# Script scanner independen (bukan secret, wajib ter-commit)
+!scan-secrets-independent.sh

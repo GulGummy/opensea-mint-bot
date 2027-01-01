@@ -1,19 +1,31 @@
-"""secp256k1 ECDSA murni: sign RFC 6979, low-s, recovery id, alamat.
+"""secp256k1 ECDSA: native libsecp256k1 (coincurve) secara bawaan.
 
-PERINGATAN KEAMANAN: implementasi Python murni ini TIDAK
-constant-time. Scalar multiplication bercabang mengikuti bit scalar
-dan aritmetika big-int Python sendiri variable-time, jadi waktu
-eksekusi dapat bergantung pada private key/nonce. Audit tidak
-membuktikan exploit timing praktis, tapi jangan anggap aman dari
-serangan timing lokal. Bot ini zero-dependency (stdlib saja) dan
-tidak ada library kripto native terawat yang tersedia di semua
-platform target, jadi migrasi native belum dilakukan; mitigasinya:
-wallet burner saldo kecil khusus mint, mesin signer dipercaya penuh,
-dan jalur WalletConnect signer (ethers/native) untuk nilai lebih
-besar. Jangan pakai modul ini untuk wallet utama.
+Jalur utama memakai coincurve (binding CFFI terawat ke
+libsecp256k1 Bitcoin Core, constant-time) yang dipin di
+requirements.txt: sign RFC 6979 low-s + recovery id, public key,
+dan verifikasi. Bot TIDAK lagi zero-dependency: install dulu
+`pip install -r requirements.txt` (satu paket, wheel tersedia
+untuk platform umum).
+
+Implementasi Python murni lama dipertahankan hanya sebagai
+fallback eksplisit: tanpa coincurve, sign/address MENOLAK jalan
+kecuali operator menyalakan FCFS_ALLOW_VARIABLE_TIME_ECDSA=1,
+yang mencetak peringatan keras sekali. Fallback itu TIDAK
+constant-time (scalar multiplication bercabang mengikuti bit
+scalar, big-int Python variable-time) -- hanya untuk wallet
+burner saldo kecil di mesin tepercaya penuh, jangan wallet utama
+atau nilai tinggi. Untuk nilai lebih besar pakai signer
+WalletConnect (ethers/native) atau install coincurve.
 """
 import hashlib
 import hmac as hmac_mod
+import os
+import sys
+
+try:
+    import coincurve as _coincurve
+except Exception:  # ImportError atau wheel rusak: fail closed di bawah
+    _coincurve = None
 
 from .keccak import keccak256
 
@@ -65,7 +77,7 @@ def parse_private_key(raw) -> int:
     return key
 
 
-def private_to_address(key: int) -> str:
+def _pure_private_to_address(key: int) -> str:
     x, y = _mul(_check_key(key))
     digest = keccak256(x.to_bytes(32, "big") + y.to_bytes(32, "big"))
     return "0x" + digest[-20:].hex()
@@ -85,12 +97,12 @@ def _check_hash(msg_hash) -> bytes:
     return bytes(msg_hash)
 
 
-def public_key(key: int):
+def _pure_public_key(key: int):
     """Titik public key (x, y) untuk private key valid."""
     return _mul(_check_key(key))
 
 
-def verify_hash(point, msg_hash: bytes, r: int, s: int) -> bool:
+def _pure_verify_hash(point, msg_hash: bytes, r: int, s: int) -> bool:
     """Verifikasi ECDSA secp256k1. Signature high-s ditolak (EIP-2)."""
     msg_hash = _check_hash(msg_hash)
     if not isinstance(r, int) or isinstance(r, bool) \
@@ -149,7 +161,7 @@ def _rfc6979_k(key: int, msg_hash: bytes) -> int:
         v = hmac_mod.new(k, v, hashlib.sha256).digest()
 
 
-def sign_hash(key: int, msg_hash: bytes):
+def _pure_sign_hash(key: int, msg_hash: bytes):
     """Return (r, s, recovery_id) dengan s rendah (EIP-2).
 
     Deterministik RFC 6979: key+hash sama selalu signature sama.
@@ -172,3 +184,111 @@ def sign_hash(key: int, msg_hash: bytes):
             s = N - s
             rec ^= 1
         return r, s, rec
+
+
+# --- Jalur publik: native dulu, fallback hanya opt-in eksplisit ---
+_warned_fallback = False
+
+
+def native_available() -> bool:
+    return _coincurve is not None
+
+
+def _require_native_or_opt_in():
+    """True bila native tersedia. Tanpa native: hanya jalan bila
+    operator eksplisit menerima risiko variable-time lewat env,
+    dengan peringatan keras; selain itu tolak (fail closed)."""
+    global _warned_fallback
+    if _coincurve is not None:
+        return True
+    if os.environ.get("FCFS_ALLOW_VARIABLE_TIME_ECDSA") != "1":
+        raise RuntimeError(
+            "coincurve (libsecp256k1 native) tidak terpasang; "
+            "install: pip install -r requirements.txt. Fallback "
+            "Python murni tidak constant-time dan hanya boleh "
+            "dengan FCFS_ALLOW_VARIABLE_TIME_ECDSA=1 untuk burner "
+            "saldo kecil.")
+    if not _warned_fallback:
+        _warned_fallback = True
+        print("PERINGATAN KERAS: ECDSA Python murni variable-time "
+              "dipakai (FCFS_ALLOW_VARIABLE_TIME_ECDSA=1). Hanya "
+              "burner saldo kecil, mesin tepercaya; jangan wallet "
+              "utama/nilai tinggi.", file=sys.stderr)
+    return False
+
+
+def _native_private_key(key: int):
+    return _coincurve.PrivateKey(_check_key(key).to_bytes(32, "big"))
+
+
+def public_key(key: int):
+    """Titik public key (x, y) untuk private key valid."""
+    if _require_native_or_opt_in():
+        raw = _native_private_key(key).public_key.format(
+            compressed=False)
+        return (int.from_bytes(raw[1:33], "big"),
+                int.from_bytes(raw[33:65], "big"))
+    return _pure_public_key(key)
+
+
+def private_to_address(key: int) -> str:
+    x, y = public_key(key)
+    digest = keccak256(x.to_bytes(32, "big") + y.to_bytes(32, "big"))
+    return "0x" + digest[-20:].hex()
+
+
+def _der_int(v: int) -> bytes:
+    raw = v.to_bytes((v.bit_length() + 7) // 8 or 1, "big")
+    if raw[0] & 0x80:
+        raw = b"\x00" + raw
+    return b"\x02" + bytes([len(raw)]) + raw
+
+
+def verify_hash(point, msg_hash: bytes, r: int, s: int) -> bool:
+    """Verifikasi ECDSA secp256k1. Signature high-s ditolak (EIP-2)."""
+    msg_hash = _check_hash(msg_hash)
+    if not isinstance(r, int) or isinstance(r, bool) \
+            or not isinstance(s, int) or isinstance(s, bool):
+        return False
+    if not (1 <= r < N and 1 <= s <= N // 2):
+        return False
+    try:
+        x, y = point
+    except (TypeError, ValueError):
+        return False
+    if not (isinstance(x, int) and isinstance(y, int)
+            and 0 <= x < P and 0 <= y < P
+            and (y * y - x * x * x - 7) % P == 0):
+        return False
+    if _require_native_or_opt_in():
+        der_body = _der_int(r) + _der_int(s)
+        der = b"\x30" + bytes([len(der_body)]) + der_body
+        pub = b"\x04" + x.to_bytes(32, "big") + y.to_bytes(32, "big")
+        try:
+            return bool(_coincurve.verify_signature(
+                der, msg_hash, pub, hasher=None))
+        except Exception:
+            return False
+    return _pure_verify_hash(point, msg_hash, r, s)
+
+
+def sign_hash(key: int, msg_hash: bytes):
+    """Return (r, s, recovery_id) low-s, deterministik RFC 6979.
+
+    Native libsecp256k1 bila coincurve terpasang; fallback Python
+    murni hanya dengan opt-in eksplisit (lihat header modul).
+    """
+    key = _check_key(key)
+    msg_hash = _check_hash(msg_hash)
+    if _require_native_or_opt_in():
+        sig = _native_private_key(key).sign_recoverable(
+            msg_hash, hasher=None)
+        if len(sig) != 65:
+            raise RuntimeError("signature native tidak valid")
+        r = int.from_bytes(sig[:32], "big")
+        s = int.from_bytes(sig[32:64], "big")
+        rec = sig[64]
+        if not (1 <= r < N and 1 <= s <= N // 2 and rec in (0, 1, 2, 3)):
+            raise RuntimeError("signature native di luar rentang")
+        return r, s, rec
+    return _pure_sign_hash(key, msg_hash)

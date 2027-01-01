@@ -242,3 +242,120 @@ test('validate: DNS pinning RPC, rebinding ditolak', async () => {
       e ? rej(e) : res(addrs)));
   assert.deepEqual(gotAll, [{ address: '93.184.216.34', family: 4 }]);
 });
+
+const pinnedRpc = require('../pinned-rpc');
+const { EventEmitter } = require('events');
+
+function mockHttps(capture, replyBody) {
+  return (opts, cb) => {
+    capture.opts = opts;
+    const req = new EventEmitter();
+    req.write = b => { capture.body = Buffer.from(b).toString(); };
+    req.end = () => {
+      const res = new EventEmitter();
+      res.statusCode = 200; res.statusMessage = 'OK';
+      res.headers = { 'content-type': 'application/json' };
+      cb(res);
+      res.emit('data', Buffer.from(replyBody));
+      res.emit('end');
+    };
+    req.destroy = e => req.emit('error', e);
+    return req;
+  };
+}
+
+test('pinned-rpc: konek IP terpin, TLS hostname asli, resolve sekali', async () => {
+  let lookups = 0;
+  const capture = {};
+  const deps = {
+    lookupAll: async () => { lookups++;
+      return [{ address: '93.184.216.34', family: 4 }]; },
+    httpsRequest: mockHttps(capture, '{"jsonrpc":"2.0","id":1,"result":"0x2105"}'),
+  };
+  const cache = new Map();
+  const req = { method: 'POST', headers: {}, body: '{"id":1}' };
+  const out = await pinnedRpc.pinnedHttpsRequest(
+    'https://rpc.example', req, deps, cache);
+  assert.equal(out.statusCode, 200);
+  assert.match(out.body.toString(), /0x2105/);
+  assert.equal(capture.opts.hostname, 'rpc.example');
+  assert.equal(capture.opts.servername, 'rpc.example');
+  assert.equal(capture.opts.rejectUnauthorized, true);
+  // Lookup terpin mengembalikan IP tervalidasi, bukan DNS baru.
+  const got = await new Promise((res, rej) =>
+    capture.opts.lookup('rpc.example', {}, (e, a, f) =>
+      e ? rej(e) : res([a, f])));
+  assert.deepEqual(got, ['93.184.216.34', 4]);
+  // Request kedua dalam TTL memakai pin cache: resolve tetap sekali.
+  await pinnedRpc.pinnedHttpsRequest('https://rpc.example', req,
+    deps, cache);
+  assert.equal(lookups, 1);
+});
+
+test('pinned-rpc: rebinding/internal ditolak sebelum koneksi', async () => {
+  let connected = false;
+  const deps = {
+    lookupAll: async () => [{ address: '127.0.0.1', family: 4 }],
+    httpsRequest: () => { connected = true; throw new Error('x'); },
+  };
+  await assert.rejects(pinnedRpc.pinnedHttpsRequest(
+    'https://rpc.example', { method: 'POST', body: '{}' }, deps),
+    /non-publik/);
+  assert.equal(connected, false);
+  // Campuran publik+internal juga ditolak seluruhnya.
+  await assert.rejects(pinnedRpc.pinnedHttpsRequest(
+    'https://rpc.example', { method: 'POST', body: '{}' },
+    { lookupAll: async () => [
+        { address: '93.184.216.34', family: 4 },
+        { address: '10.0.0.1', family: 4 }],
+      httpsRequest: deps.httpsRequest }), /non-publik/);
+  assert.equal(connected, false);
+});
+
+test('pinned-rpc: provider ethers memakai getUrlFunc pinned (mock login/tx)', async () => {
+  // Mock ethers minimal: FetchRequest/FetchResponse/JsonRpcProvider
+  // meniru permukaan yang dipakai createPinnedProvider, plus alur
+  // request tx JSON-RPC lewat transport pinned.
+  const capture = {};
+  class FetchRequest {
+    constructor(url) { this.url = url; this.method = 'POST';
+      this.headers = {}; this.body = null; }
+  }
+  class FetchResponse {
+    constructor(statusCode, statusMessage, headers, body, request) {
+      Object.assign(this, { statusCode, statusMessage, headers,
+        body, request });
+    }
+  }
+  class JsonRpcProvider {
+    constructor(req, chainId, opts) {
+      this.req = req; this.chainId = chainId; this.opts = opts;
+    }
+    async send(method, params) {
+      this.req.body = JSON.stringify(
+        { jsonrpc: '2.0', id: 1, method, params });
+      const res = await this.req.getUrlFunc(this.req);
+      return JSON.parse(res.body.toString()).result;
+    }
+  }
+  const ethers = { FetchRequest, FetchResponse, JsonRpcProvider };
+  const deps = {
+    lookupAll: async () => [{ address: '93.184.216.34', family: 4 }],
+    httpsRequest: mockHttps(capture,
+      '{"jsonrpc":"2.0","id":1,"result":"0x2105"}'),
+  };
+  const provider = pinnedRpc.createPinnedProvider(
+    ethers, 'https://rpc.example', 8453, deps);
+  assert.equal(provider.chainId, 8453);
+  assert.equal(await provider.send('eth_chainId', []), '0x2105');
+  assert.match(capture.body, /eth_chainId/);
+  // Kegagalan pinning = throw (request ditolak/manual), bukan
+  // fallback diam-diam ke hostname biasa.
+  const bad = pinnedRpc.createPinnedProvider(
+    ethers, 'https://rpc.example', 8453,
+    { lookupAll: async () => [{ address: '169.254.169.254',
+        family: 4 }],
+      httpsRequest: () => { throw new Error('tidak boleh konek'); } });
+  await assert.rejects(bad.send('eth_sendRawTransaction', ['0x00']),
+    /non-publik/);
+});
