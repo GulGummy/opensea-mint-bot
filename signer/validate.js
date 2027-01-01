@@ -103,7 +103,7 @@ function validateChainParams(c) {
 // lookup option, so a second (rebinding) DNS answer can never steer
 // the connection internal. TLS still verifies the hostname (SNI +
 // certificate), so pinning does not weaken TLS.
-async function resolvePinnedHost(hostname, lookupAll) {
+async function resolvePinnedHosts(hostname, lookupAll) {
   const lookup = lookupAll ||
     (h => dns.promises.lookup(h, { all: true, verbatim: true }));
   let addrs;
@@ -120,7 +120,10 @@ async function resolvePinnedHost(hostname, lookupAll) {
       throw new Error('STOP host RPC ' + hostname +
         ' resolve ke IP non-publik ' + (a && a.address) +
         '; ditolak (anti DNS rebinding)');
-  return addrs[0];
+  return addrs;
+}
+async function resolvePinnedHost(hostname, lookupAll) {
+  return (await resolvePinnedHosts(hostname, lookupAll))[0];
 }
 function pinnedLookup(pinned) {
   return (hostname, options, callback) => {
@@ -170,7 +173,11 @@ async function verifyRpcChainId(url, expectedId, timeoutMs = 4000, deps = {}) {
       'STOP RPC tidak bisa diverifikasi chainId-nya: ' + e.message)));
     req.end(body);
   });
-  const got = j && /^0x[0-9a-fA-F]+$/.test(String(j.result || ''))
+  if (!j || j.jsonrpc !== '2.0' || j.id !== 1 ||
+      !('result' in j) || ('error' in j && j.error != null))
+    throw new Error('STOP respons RPC eth_chainId tidak valid ' +
+      '(jsonrpc/id/result); ditolak');
+  const got = /^0x[0-9a-fA-F]+$/.test(String(j.result || ''))
     ? parseInt(j.result, 16) : null;
   if (got !== expectedId) throw new Error('STOP RPC chainId ' + got + ' tidak cocok dengan chain diminta ' + expectedId);
   return true;
@@ -179,4 +186,4 @@ async function verifyRpcChainId(url, expectedId, timeoutMs = 4000, deps = {}) {
 module.exports = { ADDR, isAddress, isNonZeroAddress, parseUint, validData, validateTx,
   assertContractTarget, validateTypedTarget, isPrivateHost, validateRpcUrl,
   validateChainParams, verifyRpcChainId, resolvePinnedHost,
-  pinnedLookup };
+  resolvePinnedHosts, pinnedLookup };

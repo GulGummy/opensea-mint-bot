@@ -21,7 +21,9 @@ from .tx import sign_eip1559, tx_hash
 
 
 class MintError(Exception):
-    pass
+    def __init__(self, message, kind=""):
+        super().__init__(message)
+        self.kind = kind
 
 
 # Lock nonce per (chain, wallet) dalam proses ini: dua MintBot wallet
@@ -246,6 +248,39 @@ class MintBot:
         self.simulate(to, data, value)
         return self.sign(to, data, value, pending, gas_limit), pending
 
+    def _receipt_status(self, receipt, current_hash):
+        """Return 0/1, atau None bila receipt belum bisa dipercaya.
+
+        Receipt tanpa status (node lama/parsial) TIDAK boleh dibaca
+        sebagai revert (hex_to_int(None)=0) atau sukses. Hash yang
+        tidak cocok dan status selain 0/1 juga ditolak sebagai bukti;
+        pemanggil terus polling sampai timeout lalu minta cek manual.
+        """
+        if not isinstance(receipt, dict):
+            self.log("receipt bukan object; polling lanjut")
+            return None
+        tx_hash = receipt.get("transactionHash")
+        if tx_hash is not None and str(tx_hash).lower() != \
+                str(current_hash).lower():
+            self.log("receipt hash tidak cocok; polling lanjut")
+            return None
+        if "status" not in receipt or receipt.get("status") is None:
+            self.log("receipt tanpa status; belum dianggap sukses/"
+                     "revert, polling lanjut")
+            return None
+        try:
+            status = hex_to_int(receipt.get("status"))
+            hex_to_int(receipt.get("blockNumber"))
+        except RpcError:
+            self.log("receipt status/blockNumber tidak valid; "
+                     "polling lanjut")
+            return None
+        if status not in (0, 1):
+            self.log("receipt status %d tidak dikenal; polling lanjut"
+                     % status)
+            return None
+        return status
+
     def _broadcast_and_watch(self, raw, to, data, value, nonce, gas_limit):
         cfg = self.cfg
         bump = 1.0
@@ -255,10 +290,19 @@ class MintBot:
         deadline = self.now() + cfg.receipt_timeout_seconds
         pending_since = self.now()
         while self.now() < deadline:
-            receipt = self.rpc.call("eth_getTransactionReceipt",
-                                    [current_hash])
+            try:
+                receipt = self.rpc.call("eth_getTransactionReceipt",
+                                        [current_hash])
+            except RpcError as err:
+                # Error RPC sesaat saat polling bukan bukti tx gagal:
+                # jangan berhenti, jangan broadcast ulang. Tunggu dan
+                # polling lagi sampai deadline receipt.
+                self.log("polling receipt error sesaat (%s); retry "
+                         "polling, tx tidak dikirim ulang" % err)
+                self.sleep(cfg.poll_interval_seconds)
+                continue
             if receipt:
-                status = hex_to_int(receipt.get("status"))
+                status = self._receipt_status(receipt, current_hash)
                 if status == 1:
                     self.log("mint berhasil, tx %s block %s"
                              % (current_hash,
@@ -274,15 +318,38 @@ class MintBot:
                     notify_result(cfg, result, log=self.log,
                                   poster=self.poster)
                     return result
-                raise MintError(
-                    "transaksi revert di chain (tx %s); berhenti, tidak "
-                    "retry membabi buta" % current_hash)
+                if status == 0:
+                    raise MintError(
+                        "transaksi revert di chain (tx %s); berhenti, "
+                        "tidak retry membabi buta" % current_hash)
+                # status None: receipt belum terbukti, polling lanjut.
             if (self.now() - pending_since >= cfg.pending_timeout_seconds
                     and attempts < cfg.max_retries):
                 attempts += 1
-                bump *= 1.25  # syarat replacement umumnya >= +10-12.5%
-                raw = self.sign(to, data, value, nonce, gas_limit, bump)
-                current_hash = self._send(raw)
+                # Replacement bisa ditolak underpriced bila fee tx
+                # pending lama lebih tinggi dari perkiraan. Naikkan
+                # bump lebih agresif dan coba lagi terbatas; cap fee
+                # di sign() tetap gerbang keras.
+                for retry in range(4):
+                    bump *= 1.25  # syarat replacement >= +10-12.5%
+                    raw = self.sign(to, data, value, nonce, gas_limit,
+                                    bump)
+                    try:
+                        current_hash = self._send(raw)
+                        break
+                    except MintError as err:
+                        if err.kind == "underpriced" and retry < 3:
+                            self.log("replacement underpriced; bump "
+                                     "fee lagi")
+                            continue
+                        if err.kind == "nonce_too_low":
+                            raise MintError(
+                                "nonce %d sudah terpakai saat speed-up; "
+                                "tx lama mungkin sudah mined/diganti "
+                                "proses lain. Berhenti, cek manual tx "
+                                "%s, tidak mint ulang membabi buta"
+                                % (nonce, current_hash)) from err
+                        raise
                 pending_since = self.now()
                 self.log("pending terlalu lama, speed-up #%d: %s"
                          % (attempts, current_hash))
@@ -292,10 +359,35 @@ class MintBot:
 
     def _send(self, raw: bytes) -> str:
         try:
-            return self.rpc.call("eth_sendRawTransaction",
-                                 ["0x" + raw.hex()])
+            sent_hash = self.rpc.call("eth_sendRawTransaction",
+                                      ["0x" + raw.hex()])
         except RpcError as err:
             msg = str(err).lower()
-            if "already known" in msg:
+            if "already known" in msg or "already imported" in msg:
                 return tx_hash(raw)
+            if "replacement transaction underpriced" in msg or \
+                    "transaction underpriced" in msg or \
+                    "fee too low" in msg or "max fee per gas less" in msg:
+                raise MintError("broadcast underpriced: %s" % err,
+                                kind="underpriced") from err
+            if "nonce too low" in msg or "nonce has already been used" \
+                    in msg or "already mined" in msg:
+                raise MintError("broadcast nonce sudah terpakai: %s"
+                                % err, kind="nonce_too_low") from err
             raise MintError("broadcast gagal: %s" % err) from err
+        if not isinstance(sent_hash, str) or len(sent_hash) != 66 or \
+                not sent_hash.startswith("0x"):
+            raise MintError(
+                "RPC broadcast tidak mengembalikan tx hash valid; "
+                "cek manual hash lokal %s" % tx_hash(raw))
+        try:
+            int(sent_hash[2:], 16)
+        except ValueError as err:
+            raise MintError(
+                "RPC broadcast tx hash bukan hex; cek manual hash "
+                "lokal %s" % tx_hash(raw)) from err
+        if sent_hash.lower() != tx_hash(raw).lower():
+            raise MintError(
+                "RPC broadcast hash %s tidak cocok hash lokal %s; "
+                "berhenti cek manual" % (sent_hash, tx_hash(raw)))
+        return sent_hash

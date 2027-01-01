@@ -174,7 +174,8 @@ class NonceScheduled(unittest.TestCase):
                     return hex(nonces.pop(0))
                 if method == "eth_sendRawTransaction":
                     sent.append(params[0])
-                    return "0x" + "ab" * 32
+                    from fcfs_mint.tx import tx_hash
+                    return tx_hash(bytes.fromhex(params[0][2:]))
                 if method == "eth_getTransactionReceipt":
                     return {"status": "0x1", "blockNumber": hex(1)}
                 raise AssertionError(method)

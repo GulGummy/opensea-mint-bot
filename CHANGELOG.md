@@ -1,5 +1,29 @@
 # Changelog
 
+## 1.4.7 — 2027-01-01
+
+- Audit integrasi mock/testnet (RPC/DNS/chain, signer, mint,
+  nonce, recovery), tanpa transaksi nyata:
+  - Respons JSON-RPC divalidasi ketat: `jsonrpc` 2.0, `id` wajib
+    cocok request, tepat satu dari `result`/`error` (`result: null`
+    tetap valid untuk receipt pending). Signer `verifyRpcChainId`
+    sama ketatnya.
+  - Polling receipt tahan error RPC sesaat: retry polling sampai
+    deadline, tx tidak dikirim ulang. Receipt tanpa `status`,
+    hash tidak cocok, atau status tidak dikenal tidak lagi dibaca
+    sebagai revert/sukses; polling lanjut lalu cek manual.
+  - Replacement `underpriced` di speed-up: bump fee lagi terbatas
+    dengan cap fee tetap keras. `nonce too low` saat speed-up
+    berhenti cek manual, tidak mint ulang membabi buta. Hash
+    broadcast wajib cocok hash lokal; `already known` memakai
+    hash lokal.
+  - Cache pin DNS yang IP-nya mati: buang cache, resolve+validasi
+    ulang, coba sekali (Python + signer; signer mencoba semua IP
+    tervalidasi dulu). Gagal TLS/sertifikat tetap fail closed,
+    tidak cari IP lain.
+- Kompatibilitas: RPC yang membalas id/result tidak standar
+  sekarang ditolak.
+
 ## 1.4.6 — 2027-01-01
 
 - Validasi final audit GPT v1.4.5, tanpa fitur mint baru:
