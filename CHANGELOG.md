@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.7.4 — 2027-01-01
+
+- Radar/jalur proxy VM CONNECT tahan respons terpotong:
+  `IncompleteRead` (body lebih pendek dari Content-Length --
+  sekarang dicek eksplisit karena `read(amt)` http.client bisa
+  mengembalikan body parsial diam-diam -- chunked encoding tidak
+  ditutup, connection close sebelum respons utuh, tunnel proxy
+  putus saat CONNECT) di-retry maksimal 2x dengan tunnel baru
+  HANYA untuk GET tanpa body yang idempoten (OpenSea API Radar).
+  POST mint/broadcast/RPC/webhook tidak pernah di-retry di jalur
+  ini; TLS gagal verifikasi, respons terlalu besar, dan proxy
+  menolak CONNECT tetap fail closed tanpa retry. Body
+  close-delimited tanpa Content-Length/chunked tetap respons utuh.
+- Tes mock proxy berurutan: incomplete Content-Length, chunked
+  terpotong lalu chunked utuh, close tanpa respons, tunnel putus
+  saat CONNECT, gagal terus berhenti sesudah 3 percobaan, POST
+  incomplete satu percobaan saja.
+
 ## 1.7.3 — 2027-01-01
 
 - Panduan install Gitleaks untuk mesin yang belum punya scanner

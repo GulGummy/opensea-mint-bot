@@ -513,7 +513,11 @@ otomatis dan aman, tanpa opt-in manual:
    jalur ini walau DNS publik; `FCFS_ALLOW_PROXY=0` mematikan
    deteksi otomatis. `NO_PROXY` dihormati. Proxy gagal =
    berhenti dengan sebab + langkah perbaikan, tidak fallback
-   direct diam-diam.
+   direct diam-diam. Respons terpotong di tengah tunnel
+   (`IncompleteRead`, chunked tidak ditutup, koneksi/tunnel putus)
+   di-retry maksimal 2x dengan tunnel baru hanya untuk GET
+   idempoten (OpenSea API Radar); POST mint/broadcast tidak
+   pernah di-retry di jalur ini.
 2. DNS target publik -> jalur direct terpin seperti semula,
    proxy env diabaikan.
 3. DNS fake-IP tanpa proxy env -> ditolak dengan error berisi

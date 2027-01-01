@@ -47,6 +47,67 @@ def serve_proxy(connect_response=b"HTTP/1.1 200 Connection Established\r\n\r\n",
     return left, seen
 
 
+def serve_proxy_sequence(steps):
+    """Proxy mock berurutan: tiap step dict connect_response/inner,
+    atau {"close_connect": True} tunnel putus sebelum balas CONNECT.
+    Return (connector, seen_list); connector memberi socket baru
+    tiap percobaan, seperti tunnel baru saat retry."""
+    seen_list = []
+    socks = []
+    for step in steps:
+        left, right = socket.socketpair()
+        seen = {}
+        seen_list.append(seen)
+        socks.append(left)
+
+        def run(right=right, seen=seen, step=step):
+            try:
+                if step.get("close_connect"):
+                    return
+                buf = b""
+                while b"\r\n\r\n" not in buf:
+                    chunk = right.recv(4096)
+                    if not chunk:
+                        return
+                    buf += chunk
+                seen["connect"] = buf
+                right.sendall(step.get(
+                    "connect_response",
+                    b"HTTP/1.1 200 Connection Established\r\n\r\n"))
+                buf = b""
+                while b"\r\n\r\n" not in buf:
+                    chunk = right.recv(4096)
+                    if not chunk:
+                        return
+                    buf += chunk
+                head, _, rest = buf.partition(b"\r\n\r\n")
+                length = 0
+                for line in head.split(b"\r\n")[1:]:
+                    if line.lower().startswith(b"content-length:"):
+                        length = int(line.split(b":", 1)[1])
+                while len(rest) < length:
+                    chunk = right.recv(4096)
+                    if not chunk:
+                        return
+                    rest += chunk
+                seen["inner"] = head + b"\r\n\r\n" + rest
+                inner = step.get("inner", b"")
+                if inner:
+                    right.sendall(inner)
+            finally:
+                right.close()
+
+        threading.Thread(target=run, daemon=True).start()
+    queue = list(socks)
+    calls = []
+
+    def connector(ip, port, timeout):
+        calls.append((ip, port))
+        return queue.pop(0)
+
+    return connector, seen_list, calls
+
+
 class ProxyConnectTests(unittest.TestCase):
     def env(self, **kw):
         base = {"FCFS_ALLOW_PROXY": "1",
@@ -277,6 +338,114 @@ class ProxyConnectTests(unittest.TestCase):
                                resolver=resolver)
         self.assertTrue(client._via_proxy)
         self.assertEqual(client._pinned_ips, [])
+
+    def _get_via_sequence(self, steps, **kw):
+        connector, seen, calls = serve_proxy_sequence(steps)
+        with self.env():
+            result = pinned_request(
+                "https://api.opensea.io/api/v2/drops?limit=1",
+                kind="opensea-api",
+                headers={"X-API-KEY": "test-key"},
+                connector=connector,
+                proxy_resolver=self.proxy_resolver,
+                tls_wrapper=lambda s, h: s,
+                retry_backoff=0, **kw)
+        return result, seen, calls
+
+    def test_get_incomplete_content_length_retried_new_tunnel(self):
+        # Body lebih pendek dari Content-Length lalu close =
+        # IncompleteRead; GET idempoten di-retry tunnel baru.
+        (status, _h, raw), seen, calls = self._get_via_sequence([
+            {"inner": b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n"
+                      b"Connection: close\r\n\r\nok"},
+            {"inner": b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n"
+                      b"Connection: close\r\n\r\nok"},
+        ])
+        self.assertEqual((status, raw), (200, b"ok"))
+        self.assertEqual(len(calls), 2)
+        self.assertTrue(all(
+            s["connect"].startswith(b"CONNECT api.opensea.io:443 ")
+            for s in seen))
+        self.assertTrue(all(b"test-key" not in s["connect"]
+                            for s in seen))
+
+    def test_get_chunked_truncated_then_chunked_ok(self):
+        (status, _h, raw), _seen, calls = self._get_via_sequence([
+            # Chunked terpotong: chunk 5 byte baru 3, close.
+            {"inner": b"HTTP/1.1 200 OK\r\n"
+                      b"Transfer-Encoding: chunked\r\n"
+                      b"Connection: close\r\n\r\n5\r\nabc"},
+            {"inner": b"HTTP/1.1 200 OK\r\n"
+                      b"Transfer-Encoding: chunked\r\n"
+                      b"Connection: close\r\n\r\n"
+                      b"2\r\nok\r\n0\r\n\r\n"},
+        ])
+        self.assertEqual((status, raw), (200, b"ok"))
+        self.assertEqual(len(calls), 2)
+
+    def test_get_connection_close_no_response_retried(self):
+        (status, _h, raw), _seen, calls = self._get_via_sequence([
+            {"inner": b""},  # tunnel tutup tanpa respons sama sekali
+            {"inner": b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n"
+                      b"Connection: close\r\n\r\nok"},
+        ])
+        self.assertEqual((status, raw), (200, b"ok"))
+        self.assertEqual(len(calls), 2)
+
+    def test_get_proxy_tunnel_putus_saat_connect_retried(self):
+        (status, _h, raw), _seen, calls = self._get_via_sequence([
+            {"close_connect": True},
+            {"inner": b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n"
+                      b"Connection: close\r\n\r\nok"},
+        ])
+        self.assertEqual((status, raw), (200, b"ok"))
+        self.assertEqual(len(calls), 2)
+
+    def test_get_close_delimited_body_ok_tanpa_retry(self):
+        # Tanpa Content-Length/chunked, body sampai connection
+        # close adalah respons utuh, bukan IncompleteRead.
+        (status, _h, raw), _seen, calls = self._get_via_sequence([
+            {"inner": b"HTTP/1.1 200 OK\r\n"
+                      b"Connection: close\r\n\r\nok"},
+        ])
+        self.assertEqual((status, raw), (200, b"ok"))
+        self.assertEqual(len(calls), 1)
+
+    def test_get_incomplete_terus_gagal_setelah_3_percobaan(self):
+        bad = {"inner": b"HTTP/1.1 200 OK\r\n"
+                        b"Content-Length: 10\r\n"
+                        b"Connection: close\r\n\r\nok"}
+        connector, _seen, calls = serve_proxy_sequence(
+            [dict(bad), dict(bad), dict(bad), dict(bad)])
+        with self.env():
+            with self.assertRaises(PinnedHttpError) as ctx:
+                pinned_request(
+                    "https://api.opensea.io/", kind="opensea-api",
+                    connector=connector,
+                    proxy_resolver=self.proxy_resolver,
+                    tls_wrapper=lambda s, h: s, retry_backoff=0)
+        self.assertIn("IncompleteRead", str(ctx.exception))
+        self.assertEqual(len(calls), 3)
+
+    def test_post_incomplete_tidak_pernah_retry(self):
+        # POST mint/broadcast/RPC: respons terpotong TIDAK boleh
+        # kirim ulang diam-diam, satu percobaan saja.
+        connector, seen, calls = serve_proxy_sequence([
+            {"inner": b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n"
+                      b"Connection: close\r\n\r\nok"},
+            {"inner": b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n"
+                      b"Connection: close\r\n\r\nok"},
+        ])
+        with self.env():
+            with self.assertRaises(PinnedHttpError):
+                pinned_request(
+                    "https://rpc.example/", method="POST",
+                    body=b'{"jsonrpc":"2.0"}', kind="rpc",
+                    connector=connector,
+                    proxy_resolver=self.proxy_resolver,
+                    tls_wrapper=lambda s, h: s, retry_backoff=0)
+        self.assertEqual(len(calls), 1)
+        self.assertIn(b'{"jsonrpc":"2.0"}', seen[0]["inner"])
 
     def test_radar_once_failure_not_silent(self):
         # Uji install --once yang gagal DNS/proxy wajib raise

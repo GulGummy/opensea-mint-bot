@@ -31,6 +31,15 @@ dicetak (bisa memuat kredensial).
 
 Redirect tidak pernah diikuti: status 3xx dikembalikan apa adanya
 ke pemanggil (yang menolaknya), bukan dikejar ke host lain.
+
+Respons terpotong di tengah jalan (IncompleteRead: body lebih
+pendek dari Content-Length, chunked encoding tidak ditutup,
+tunnel proxy/koneksi putus sebelum respons utuh) hanya di-retry
+untuk request GET tanpa body yang idempoten, maksimal 2x retry
+dengan tunnel/koneksi baru. POST tidak pernah di-retry di sini:
+mint/broadcast/RPC/webhook tidak boleh terkirim ulang diam-diam.
+TLS gagal verifikasi, respons terlalu besar, dan proxy menolak
+CONNECT tetap fail closed tanpa retry.
 """
 import base64
 import http.client
@@ -38,6 +47,7 @@ import ipaddress
 import os
 import socket
 import ssl
+import time
 from urllib.parse import unquote, urlsplit
 
 from .config import (FAKE_IP_NET, SafetyError,
@@ -284,7 +294,7 @@ def _connect_via_proxy(proxy_url, host, port, timeout, connect,
                 if not chunk:
                     raise PinnedHttpError(
                         "proxy menutup koneksi saat CONNECT",
-                        kind="proxy")
+                        kind="connect")
                 buf += chunk
                 if len(buf) > 65536:
                     raise PinnedHttpError(
@@ -329,10 +339,10 @@ def _connect_via_proxy(proxy_url, host, port, timeout, connect,
         "direct. Perbaikan: cek https_proxy proxy resmi VM hidup "
         "dan terpasang di proses ini (systemd tidak mewarisi env "
         "shell), atau FCFS_ALLOW_PROXY=0 bila memang direct"
-        % last_err, kind="proxy")
+        % last_err, kind="connect")
 
 
-def pinned_request(url, method="GET", headers=None, body=None,
+def _pinned_request_once(url, method="GET", headers=None, body=None,
                    timeout=15.0, kind="rpc", allow_local=False,
                    resolver=None, connector=None, tls_wrapper=None,
                    max_bytes=5 * 1024 * 1024, pinned_ips=None,
@@ -414,6 +424,21 @@ def pinned_request(url, method="GET", headers=None, body=None,
                          headers=req_headers)
             resp = conn.getresponse()
             raw = resp.read(max_bytes + 1)
+            # read(amt) http.client bisa mengembalikan body parsial
+            # DIAM-DIAM saat koneksi tutup sebelum Content-Length
+            # terpenuhi. Cek eksplisit: body lebih pendek dari
+            # Content-Length = IncompleteRead, bukan JSON parsial
+            # yang diteruskan ke pemanggil.
+            declared = resp.getheader("Content-Length")
+            if declared is not None and len(raw) <= max_bytes:
+                try:
+                    declared_len = int(declared)
+                except (TypeError, ValueError):
+                    declared_len = None
+                if declared_len is not None \
+                        and len(raw) < declared_len:
+                    raise http.client.IncompleteRead(
+                        raw, declared_len - len(raw))
             if len(raw) > max_bytes:
                 raise PinnedHttpError(
                     "respons %s terlalu besar; ditolak" % kind,
@@ -442,3 +467,38 @@ def pinned_request(url, method="GET", headers=None, body=None,
                     pass
     raise PinnedHttpError(
         "%s ke host %s tidak terjangkau: %s" % (kind, host, last_err))
+
+
+def pinned_request(url, method="GET", headers=None, body=None,
+                   timeout=15.0, kind="rpc", allow_local=False,
+                   resolver=None, connector=None, tls_wrapper=None,
+                   max_bytes=5 * 1024 * 1024, pinned_ips=None,
+                   proxy_resolver=None, retry_backoff=0.2):
+    """pinned_request dengan retry aman khusus GET idempoten.
+
+    Tunnel proxy VM kadang putus di tengah respons (IncompleteRead
+    dari Content-Length/chunked yang terpotong, connection close
+    sebelum header/body utuh). Untuk GET tanpa body, coba lagi
+    maksimal 2x dengan koneksi/tunnel baru; body parsial dibuang.
+    Method lain (POST mint/broadcast/RPC/webhook) TIDAK di-retry:
+    satu percobaan saja, persis seperti sebelumnya. Error TLS,
+    too_large, proxy menolak, dan DNS juga tidak di-retry.
+    """
+    idempotent_get = (str(method).upper() == "GET"
+                      and not body)
+    attempts = 3 if idempotent_get else 1
+    for attempt in range(attempts):
+        try:
+            return _pinned_request_once(
+                url, method=method, headers=headers, body=body,
+                timeout=timeout, kind=kind,
+                allow_local=allow_local, resolver=resolver,
+                connector=connector, tls_wrapper=tls_wrapper,
+                max_bytes=max_bytes, pinned_ips=pinned_ips,
+                proxy_resolver=proxy_resolver)
+        except PinnedHttpError as err:
+            if (getattr(err, "kind", "connect") != "connect"
+                    or attempt + 1 >= attempts):
+                raise
+            if retry_backoff:
+                time.sleep(retry_backoff * (2 ** attempt))

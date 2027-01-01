@@ -306,7 +306,11 @@ and safely, with no manual opt-in:
    forces this path even on public DNS; `FCFS_ALLOW_PROXY=0`
    disables auto-detection. `NO_PROXY` is honored. A failing
    proxy stops with the cause + fix steps, never a silent
-   direct fallback.
+   direct fallback. A response truncated mid-tunnel
+   (`IncompleteRead`, unterminated chunked encoding, connection/
+   tunnel drop) is retried at most twice on a fresh tunnel only
+   for idempotent GETs (Radar OpenSea API); POST mint/broadcast
+   is never retried on this path.
 2. Public target DNS -> pinned direct path as before, proxy env
    ignored.
 3. Fake-IP DNS with no proxy env -> refused with an error that
