@@ -1,4 +1,5 @@
-"""Regresi temuan audit GPT v1.3.0: scan-leak fail-closed, ABI ketat,
+"""Regresi temuan audit GPT v1.3.0/v1.4.0: scan-leak fail-closed
+(+untracked/.env), DNS pinning, ABI ketat,
 secp256k1, nonce terjadwal, deployment eksplisit, fake-IP opt-in,
 alamat conduit terverifikasi. Semua offline, kunci mainan."""
 import os
@@ -56,7 +57,7 @@ class ScanLeakFailClosed(unittest.TestCase):
             self.git(d, "commit", "-qm", "awal")
             r = self.run_scan(d)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-            self.assertIn("working tree: bersih", r.stdout)
+            self.assertIn("working tree (tracked+untracked): bersih", r.stdout)
             self.assertIn("riwayat git: bersih", r.stdout)
             # Secret palsu di working tree -> exit 1.
             with open(os.path.join(d, "a.txt"), "a") as fh:
@@ -283,3 +284,134 @@ class ConduitVerified(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ScanLeakUntrackedEnv(ScanLeakFailClosed):
+    def clean_repo(self, d):
+        self.git(d, "init", "-q")
+        with open(os.path.join(d, ".gitignore"), "w") as fh:
+            fh.write(".env*\n*.key\n")
+        with open(os.path.join(d, "a.txt"), "w") as fh:
+            fh.write("halo\n")
+        self.git(d, "add", ".")
+        self.git(d, "commit", "-qm", "awal")
+
+    def test_untracked_secret_fails_without_printing_it(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.clean_repo(d)
+            secret = "B" * 24
+            with open(os.path.join(d, "baru.txt"), "w") as fh:
+                fh.write("api_key = " + secret + "\n")
+            r = self.run_scan(d)
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+            self.assertIn("baru.txt", r.stdout + r.stderr)
+            self.assertNotIn(secret, r.stdout + r.stderr)
+
+    def test_ignored_env_secret_fails_without_printing_it(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.clean_repo(d)
+            secret = "C" * 24
+            with open(os.path.join(d, ".env"), "w") as fh:
+                fh.write("OPENSEA_API_KEY=" + secret + "\n")
+            # api_key pattern: nama env di atas tidak cocok pola;
+            # pakai bentuk yang memang pola secret.
+            with open(os.path.join(d, ".env"), "a") as fh:
+                fh.write("api_key=" + secret + "\n")
+            r = self.run_scan(d)
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+            self.assertIn(".env", r.stdout + r.stderr)
+            self.assertNotIn(secret, r.stdout + r.stderr)
+
+    def test_ignored_env_clean_passes(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.clean_repo(d)
+            with open(os.path.join(d, ".env"), "w") as fh:
+                fh.write("MODE=uji\n")
+            r = self.run_scan(d)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("file ignored (.env/rahasia): bersih", r.stdout)
+
+
+class DnsPinning(unittest.TestCase):
+    def _serve_once(self, response):
+        import socket as socket_mod
+        import threading
+        left, right = socket_mod.socketpair()
+
+        def serve():
+            try:
+                right.recv(65536)
+                right.sendall(response)
+            finally:
+                right.close()
+        threading.Thread(target=serve, daemon=True).start()
+        return left
+
+    def test_connects_to_resolved_ip_tls_hostname_original(self):
+        import socket as socket_mod
+        from fcfs_mint.pinned_http import pinned_request
+        seen = {}
+        calls = {"resolve": 0}
+
+        def resolver(host, port, proto=0):
+            calls["resolve"] += 1
+            # Jawaban kedua (rebinding) tidak boleh pernah diminta.
+            ip = "93.184.216.34" if calls["resolve"] == 1 else "127.0.0.1"
+            return [(socket_mod.AF_INET, socket_mod.SOCK_STREAM, 6, "",
+                     (ip, port))]
+
+        def connector(ip, port, timeout):
+            seen["ip"] = ip
+            seen["port"] = port
+            return self._serve_once(
+                b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n"
+                b"Connection: close\r\n\r\nok")
+
+        def tls_wrapper(sock, host):
+            seen["tls_host"] = host
+            return sock
+
+        status, _h, raw = pinned_request(
+            "https://rpc.example/path?q=1", method="POST", body=b"{}",
+            kind="rpc", resolver=resolver, connector=connector,
+            tls_wrapper=tls_wrapper)
+        self.assertEqual(status, 200)
+        self.assertEqual(raw, b"ok")
+        self.assertEqual(seen["ip"], "93.184.216.34")
+        self.assertEqual(seen["tls_host"], "rpc.example")
+        self.assertEqual(calls["resolve"], 1)
+
+    def test_rebinding_answer_rejected_before_connect(self):
+        import socket as socket_mod
+        from fcfs_mint.config import SafetyError as SE
+        from fcfs_mint.pinned_http import pinned_request
+
+        def resolver(host, port, proto=0):
+            return [(socket_mod.AF_INET, socket_mod.SOCK_STREAM, 6, "",
+                     ("169.254.169.254", port))]
+
+        def connector(ip, port, timeout):
+            raise AssertionError("tidak boleh konek ke IP internal")
+
+        with self.assertRaises(SE):
+            pinned_request("https://rpc.example/", kind="rpc",
+                           resolver=resolver, connector=connector)
+
+    def test_redirect_status_returned_not_followed(self):
+        import socket as socket_mod
+        from fcfs_mint.pinned_http import pinned_request
+
+        def resolver(host, port, proto=0):
+            return [(socket_mod.AF_INET, socket_mod.SOCK_STREAM, 6, "",
+                     ("93.184.216.34", port))]
+
+        def connector(ip, port, timeout):
+            return self._serve_once(
+                b"HTTP/1.1 302 Found\r\nContent-Length: 0\r\n"
+                b"Location: https://127.0.0.1/\r\n"
+                b"Connection: close\r\n\r\n")
+
+        status, headers, _raw = pinned_request(
+            "https://rpc.example/", kind="rpc", resolver=resolver,
+            connector=connector, tls_wrapper=lambda s, h: s)
+        self.assertEqual(status, 302)

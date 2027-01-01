@@ -33,18 +33,17 @@ import secrets
 import re
 import sys
 import time
-import urllib.error
-import urllib.request
 from decimal import Decimal
 from urllib.parse import quote
 
 from . import schedule as schedule_mod
 from .abi import decode_address_word, decode_words, encode_call
-from .config import Config, SafetyError, resolve_public_url, validate_slug
+from .config import Config, SafetyError, validate_slug
 from .keccak import keccak256
 from .keys import load_private_key, read_secret_file
 from .quick import CHAINS, parse_opensea_link, resolve_chain
-from .rpc import RpcClient, RpcError, no_redirect_opener
+from .pinned_http import PinnedHttpError, pinned_request
+from .rpc import RpcClient, RpcError
 from .seadrop import SeaDropError, probe_drop, select_deployment
 from .secp256k1 import private_to_address, sign_hash
 
@@ -103,20 +102,20 @@ class OpenSeaClient:
         self._fetcher = fetcher or self._http
 
     def _http(self, method, url, headers, body):
-        resolve_public_url(url, "opensea-api")
+        # DNS pinning + TLS hostname asli; redirect tidak diikuti
+        # (status 3xx diteruskan ke pemanggil sebagai error).
         data = json.dumps(body).encode() if body is not None else None
-        req = urllib.request.Request(url, data=data, method=method,
-                                     headers=headers)
         try:
-            with no_redirect_opener().open(req, timeout=20) as resp:
-                raw = resp.read(1024 * 1024)
-                return resp.status, json.loads(raw.decode() or "{}")
-        except urllib.error.HTTPError as err:
-            raw = err.read().decode(errors="replace")
-            try:
-                return err.code, json.loads(raw or "{}")
-            except ValueError:
-                return err.code, {"errors": [raw[:200]]}
+            status, _h, raw = pinned_request(
+                url, method=method, headers=headers, body=data,
+                timeout=20, kind="opensea-api",
+                max_bytes=1024 * 1024)
+        except PinnedHttpError as err:
+            return 0, {"errors": [str(err)[:200]]}
+        try:
+            return status, json.loads(raw.decode() or "{}")
+        except ValueError:
+            return status, {"errors": [raw.decode(errors="replace")[:200]]}
 
     def call(self, method, path, body=None):
         # User-Agent wajib: tanpa itu API membalas 403.

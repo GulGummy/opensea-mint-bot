@@ -89,8 +89,9 @@ menambah/mengubah dependency tanpa meninjau perubahan lockfile-nya.
   (anti DNS rebinding); redirect tidak diikuti. Range fake-IP
   `198.18.0.0/15` ditolak secara bawaan; hanya jaringan fake-IP
   sendiri yang dipercaya boleh menyalakan `FCFS_ALLOW_FAKE_IP_DNS=1`.
-  Catatan jujur: resolusi dicek terpisah dari koneksi aktual, jadi
-  jendela TOCTOU sangat kecil tetap ada (belum DNS pinning).
+  Koneksi HTTP di-pin ke IP hasil resolusi yang sudah divalidasi
+  dan TLS tetap verifikasi hostname asli, jadi jawaban DNS kedua
+  yang jahat (rebinding) tidak bisa mengalihkan koneksi ke internal.
 - Koleksi multi-chain/multi-deployment tidak dipilih diam-diam:
   bot berhenti dan menampilkan pilihan, kamu memilih eksplisit
   `--chain`/`--contract` (mode hide) atau `chain_id` config cocok.
@@ -102,9 +103,14 @@ menambah/mengubah dependency tanpa meninjau perubahan lockfile-nya.
   (risiko timing lokal; lihat `fcfs_mint/secp256k1.py`). Wallet burner
   saldo kecil + mesin tepercaya adalah mitigasinya; untuk nilai
   lebih besar pakai signer WalletConnect (ethers/native).
-- `./scan-leak.sh` fail closed: exit 0 hanya bila working tree DAN
-  riwayat git benar-benar ter-scan bersih; bukan repo git / belum
-  ada commit = exit 2, bukan bersih.
+- `./scan-leak.sh` fail closed: exit 0 hanya bila working tree
+  (tracked + untracked), file rahasia yang di-ignore (.env dan
+  kawan-kawan), DAN riwayat git benar-benar ter-scan bersih; bukan
+  repo git / belum ada commit = exit 2, bukan bersih. Hanya nama
+  file yang dicetak, isi secret tidak pernah dicetak.
+- Auto-approval conduit wajib bukti on-chain per chain
+  (ConduitController live, operator cocok, conduit ter-deploy);
+  tanpa bukti jatuh ke approval manual.
 - File state signer (sesi WalletConnect, policy, approval, daftar
   origin, API key) adalah rahasia setara key: simpan di luar repo,
   izin ketat, jangan di-commit, jangan di-share. `.gitignore` repo ini
@@ -404,9 +410,11 @@ SeaDrop termasuk deteksi allowlist, gas otomatis + cap, multi-wallet,
 watcher, webhook, probe read-only, dan regresi audit (scan-leak
 fail-closed, ABI ketat, nonce terjadwal, deployment eksplisit).
 Signer: `cd signer && npm test` (tes keamanan file/gate/conduit).
-CI GitHub Actions menjalankan unit test Python, syntax check + tes
-signer, `npm audit`, dan scan-leak; kegagalan scan menggagalkan
-pipeline. Runtime teruji lokal: Python 3.12, Node 24.
+Belum ada CI GitHub Actions di repo ini: file workflow tidak bisa
+di-push dengan token tanpa scope `workflow`, jadi tes dijalankan
+lokal (unit test Python, syntax check + tes signer, `npm audit`,
+scan-leak) sampai pemilik menambahkan workflow dengan token
+ber-scope workflow. Runtime teruji lokal: Python 3.12, Node 24.
 
 ## Batasan
 

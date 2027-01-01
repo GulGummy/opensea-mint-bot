@@ -109,8 +109,16 @@ test('auto-policy conduit: alamat terverifikasi lolos, lama/asing tidak', () => 
   const mk = operator => ({
     to: NFT, value: 0, gas: 100000, maxFeePerGas: 1000000000,
     data: '0xa22cb465' + word(operator) + word('0x1') });
+  // Tanpa bukti on-chain: tidak auto (jatuh manual).
+  assert.equal(autoPolicy.matchTx(mk(autoPolicy.CONDUIT), 8453,
+    'https://opensea.io', NFT), null);
+  // Bukti chain lain tidak berlaku.
+  assert.equal(autoPolicy.matchTx(mk(autoPolicy.CONDUIT), 8453,
+    'https://opensea.io', NFT,
+    { conduitOperator: autoPolicy.CONDUIT, conduitChainId: 1 }), null);
   const ok = autoPolicy.matchTx(mk(autoPolicy.CONDUIT), 8453,
-    'https://opensea.io', NFT);
+    'https://opensea.io', NFT,
+    { conduitOperator: autoPolicy.CONDUIT, conduitChainId: 8453 });
   assert.equal(ok && ok.kind, 'opensea-conduit-approval');
   // Alamat lama yang tidak terverifikasi tidak auto.
   assert.equal(autoPolicy.matchTx(
@@ -118,7 +126,8 @@ test('auto-policy conduit: alamat terverifikasi lolos, lama/asing tidak', () => 
     'https://opensea.io', NFT), null);
   // Chain di luar peta conduit tidak auto.
   assert.equal(autoPolicy.matchTx(mk(autoPolicy.CONDUIT), 137,
-    'https://opensea.io', NFT), null);
+    'https://opensea.io', NFT,
+    { conduitOperator: autoPolicy.CONDUIT, conduitChainId: 137 }), null);
 });
 
 test('validate: host privat/reserved/fake-ip ditolak', () => {
@@ -132,4 +141,104 @@ test('validate: host privat/reserved/fake-ip ditolak', () => {
     assert.equal(validate.isPrivateHost(h), false, h);
   assert.throws(() => validate.validateRpcUrl('https://198.18.1.1'),
     /privat/);
+});
+
+
+test('conduit on-chain: bukti live wajib, exists/code/chain dicek', async () => {
+  const wordAddr = a => '0'.repeat(24) + a.slice(2);
+  const mkRpc = over => async (method, params) => {
+    if (method === 'eth_chainId') return over.chainId || '0x2105'; // 8453
+    if (method === 'eth_getCode')
+      return params[0].toLowerCase() ===
+        autoPolicy.CONDUIT_CONTROLLER ? (over.controllerCode ?? '0x6000')
+        : (over.conduitCode ?? '0x6000');
+    if (method === 'eth_call') {
+      assert.equal(params[0].to.toLowerCase(),
+        autoPolicy.CONDUIT_CONTROLLER);
+      assert.ok(params[0].data.startsWith('0x6e9bfd9f'));
+      return '0x' + wordAddr(over.operator || autoPolicy.CONDUIT) +
+        word(over.exists === false ? '0x0' : '0x1');
+    }
+    throw new Error(method);
+  };
+  const ok = await autoPolicy.verifyConduitOnChain(8453, mkRpc({}));
+  assert.equal(ok.conduitOperator, autoPolicy.CONDUIT);
+  assert.equal(ok.conduitChainId, 8453);
+  // Belum ter-deploy (exists=false) / tanpa code / operator asing /
+  // chain RPC salah / RPC mati: semua null = manual.
+  assert.equal(await autoPolicy.verifyConduitOnChain(8453,
+    mkRpc({ exists: false })), null);
+  assert.equal(await autoPolicy.verifyConduitOnChain(8453,
+    mkRpc({ conduitCode: '0x' })), null);
+  assert.equal(await autoPolicy.verifyConduitOnChain(8453,
+    mkRpc({ controllerCode: '0x' })), null);
+  assert.equal(await autoPolicy.verifyConduitOnChain(8453,
+    mkRpc({ operator: '0x' + '22'.repeat(20) })), null);
+  assert.equal(await autoPolicy.verifyConduitOnChain(8453,
+    mkRpc({ chainId: '0x1' })), null);
+  assert.equal(await autoPolicy.verifyConduitOnChain(8453,
+    async () => { throw new Error('rpc mati'); }), null);
+  assert.equal(await autoPolicy.verifyConduitOnChain(137, mkRpc({})),
+    null);
+});
+
+test('secure-file: race direktori ditolak, home tidak di-chmod', () => {
+  // Folder state symlink ditolak.
+  const real = path.join(tmp, 'real-state');
+  fs.mkdirSync(real, { mode: 0o700 });
+  const linkDir = path.join(tmp, 'link-state');
+  fs.symlinkSync(real, linkDir);
+  assert.throws(() => secureFile.ensurePrivateDir(linkDir, 'state'),
+    /bukan direktori asli/);
+  assert.throws(() => secureFile.writePrivateFileAtomic(
+    path.join(linkDir, 'x.json'), '{}', 'state'), /bukan direktori asli/);
+  // Folder induk bisa ditulis user lain (non-sticky) ditolak.
+  const shared = path.join(tmp, 'shared');
+  fs.mkdirSync(shared, { mode: 0o777 });
+  fs.chmodSync(shared, 0o777);
+  const keyInShared = write(path.join(shared, 'k.key'), 'x', 0o600);
+  assert.throws(() => secureFile.readSecretFile(keyInShared, 'key'),
+    /bisa ditulis user lain/);
+  // Folder longgar milik sendiri dirapikan ke 700 lewat descriptor.
+  const loose = path.join(tmp, 'loose-state');
+  fs.mkdirSync(loose, { mode: 0o755 });
+  fs.chmodSync(loose, 0o755);
+  secureFile.ensurePrivateDir(loose, 'state');
+  assert.equal(fs.statSync(loose).mode & 0o777, 0o700);
+  // Baca key di folder 755 milik sendiri: boleh, folder TIDAK diubah.
+  const homeLike = path.join(tmp, 'home-like');
+  fs.mkdirSync(homeLike, { mode: 0o755 });
+  fs.chmodSync(homeLike, 0o755);
+  const key = write(path.join(homeLike, 'evm.key'),
+    '0x' + '11'.repeat(32), 0o600);
+  assert.match(secureFile.readSecretFile(key, 'key'), /^0x1111/);
+  assert.equal(fs.statSync(homeLike).mode & 0o777, 0o755);
+  // Komponen symlink di tengah jalur state baru ditolak.
+  assert.throws(() => secureFile.ensurePrivateDir(
+    path.join(linkDir, 'sub'), 'state'), /bukan direktori asli/);
+});
+
+test('validate: DNS pinning RPC, rebinding ditolak', async () => {
+  // Resolve ke internal = tolak sebelum koneksi.
+  await assert.rejects(validate.verifyRpcChainId(
+    'https://rpc.example', 8453, 1000,
+    { lookupAll: async () => [{ address: '127.0.0.1', family: 4 }] }),
+    /non-publik/);
+  await assert.rejects(validate.verifyRpcChainId(
+    'https://rpc.example', 8453, 1000,
+    { lookupAll: async () => [
+      { address: '93.184.216.34', family: 4 },
+      { address: '10.0.0.1', family: 4 }] }), /non-publik/);
+  // Lookup terpin selalu mengembalikan IP hasil validasi.
+  const pinned = await validate.resolvePinnedHost('rpc.example',
+    async () => [{ address: '93.184.216.34', family: 4 }]);
+  const lookup = validate.pinnedLookup(pinned);
+  const got = await new Promise((res, rej) =>
+    lookup('rpc.example', {}, (e, addr, fam) =>
+      e ? rej(e) : res([addr, fam])));
+  assert.deepEqual(got, ['93.184.216.34', 4]);
+  const gotAll = await new Promise((res, rej) =>
+    lookup('rpc.example', { all: true }, (e, addrs) =>
+      e ? rej(e) : res(addrs)));
+  assert.deepEqual(gotAll, [{ address: '93.184.216.34', family: 4 }]);
 });

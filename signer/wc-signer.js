@@ -13,6 +13,7 @@ const secureFile=require('./secure-file');
 const wcstore=require('./wc-storage');
 const DAEMON=process.argv.includes('--daemon')||process.env.AGENT_WALLET_WC_DAEMON==='1';
 const validate=require('./validate');
+const autoPolicy=require('./auto-policy');
 // Log redaction: never print WalletConnect request params, session
 // topics, pairing URIs, signatures or message hashes. Error text is
 // scrubbed of long hex / wc: URIs before it reaches the log file.
@@ -26,6 +27,44 @@ for(const u of Object.values(CHAINS))validate.validateRpcUrl(u);
 const key=secureFile.readSecretFile(process.env.AGENT_WALLET_KEY_FILE||'./evm.key','key').trim();
 const baseWallet=new ethers.Wallet(key);
 log('wallet siap');
+// Conduit on-chain verification cache (5 min): auto-approval that
+// touches a conduit needs live ConduitController proof per chain.
+// Cached so the mint second is not slowed; a failed/stale proof
+// simply falls back to manual approval in gate.js.
+const conduitCache=new Map();
+// fulfillBasicOrder conduit keys live at tuple words 13/14
+// (calldata words 14/15); anything unparsable yields no keys and
+// auto-approval falls back to manual for non-zero keys.
+function fulfillConduitKeys(data){
+ const hex=String(data||'').toLowerCase();
+ if(!hex.startsWith('0xe7acab24'))return[];
+ const body=hex.slice(10);const keys=[];
+ for(const i of[14,15]){const w=body.slice(i*64,i*64+64);
+  if(/^[0-9a-f]{64}$/.test(w))keys.push('0x'+w);}
+ return keys;
+}
+async function conduitOpts(cid,provider,extraKeys,needStandard){
+ // Mint biasa tidak butuh conduit: jangan tambah RPC di detik mint.
+ if(!needStandard&&!(extraKeys||[]).some(k=>k&&!/^0x0{64}$/.test(k)))
+  return{verifiedConduitKeys:[]};
+ const rpcCall=(m,params)=>provider.send(m,params);
+ const opts={verifiedConduitKeys:[]};
+ if(!needStandard)return conduitExtra(cid,provider,extraKeys,opts);
+ const hit=conduitCache.get(cid);
+ if(hit&&Date.now()-hit.at<300000){if(hit.opts)Object.assign(opts,hit.opts);}
+ else{const v=await autoPolicy.verifyConduitOnChain(cid,rpcCall);
+  conduitCache.set(cid,{at:Date.now(),opts:v});
+  if(v)Object.assign(opts,v);else log('conduit belum terverifikasi on-chain chain',cid,'- auto-approval conduit mati, manual');}
+ return conduitExtra(cid,provider,extraKeys,opts);
+}
+async function conduitExtra(cid,provider,extraKeys,opts){
+ const rpcCall=(m,params)=>provider.send(m,params);
+ for(const k of extraKeys||[]){
+  if(!k||/^0x0{64}$/.test(k))continue;
+  const op=await autoPolicy.verifyConduitKeyOnChain(cid,k,rpcCall);
+  if(op)opts.verifiedConduitKeys.push(k);}
+ return opts;
+}
 (async()=>{
  const uriPath=path.join(gate.DIR,'wc-uri.txt');
  const readUri=()=>{try{const u=gate.safeRead('wc-uri.txt').trim();try{fs.unlinkSync(uriPath);}catch{}return u;}catch(e){if(e.code==='ENOENT')return '';throw e;}};
@@ -80,7 +119,7 @@ log('wallet siap');
      // approve-sign.json. Login approval is the operator's, via
      // a one-time approve-sign.json bound to this exact message.
      gate.checkSign(bytes,origin);result=await wallet.signMessage(bytes);}
-   else if(request.method==='eth_signTypedData_v4'){if(request.params[0]&&String(request.params[0]).toLowerCase()!==wallet.address.toLowerCase())throw new Error('STOP typed-data untuk alamat lain');const t=typeof request.params[1]==='string'?JSON.parse(request.params[1]):request.params[1];gate.checkTyped(t,cid,origin,{walletAddress:wallet.address});delete t.types.EIP712Domain;result=await wallet.signTypedData(t.domain,t.types,t.message);}
+   else if(request.method==='eth_signTypedData_v4'){if(request.params[0]&&String(request.params[0]).toLowerCase()!==wallet.address.toLowerCase())throw new Error('STOP typed-data untuk alamat lain');const t=typeof request.params[1]==='string'?JSON.parse(request.params[1]):request.params[1];gate.checkTyped(t,cid,origin,{walletAddress:wallet.address,...await conduitOpts(cid,provider,[(t.message||{}).conduitKey],false)});delete t.types.EIP712Domain;result=await wallet.signTypedData(t.domain,t.types,t.message);}
    else if(request.method==='eth_sendTransaction'){
      const norm=validate.validateTx(request.params[0],{from:wallet.address});
      const tx={...request.params[0],to:norm.to,data:norm.data,value:norm.value};const value=tx.value;
@@ -90,7 +129,7 @@ log('wallet siap');
      const est=await provider.estimateGas({from:wallet.address,to:tx.to,data:tx.data,value});
      const gasLimit=tx.gas!=null?BigInt(tx.gas):(tx.gasLimit!=null?BigInt(tx.gasLimit):est*12n/10n);
      const fee=await provider.getFeeData();const netFee=fee.maxFeePerGas||fee.gasPrice||0n;
-     const g=gate.checkTx({...tx,gas:gasLimit,maxFeePerGas:netFee},cid,origin,{walletAddress:wallet.address}); // maxGas + fee caps
+     const g=gate.checkTx({...tx,gas:gasLimit,maxFeePerGas:netFee},cid,origin,{walletAddress:wallet.address,...await conduitOpts(cid,provider,fulfillConduitKeys(tx.data),String(tx.data||'').toLowerCase().startsWith('0xa22cb465'))}); // maxGas + fee caps + conduit proof
      const feeFields=fee.maxFeePerGas?{maxFeePerGas:g.feePerGas,maxPriorityFeePerGas:(fee.maxPriorityFeePerGas||0n)>g.feePerGas?g.feePerGas:(fee.maxPriorityFeePerGas||0n)}:{gasPrice:g.feePerGas};
      const sent=await wallet.sendTransaction({to:tx.to,data:tx.data,value,gasLimit:g.gasLimit,...feeFields});
      log('tx sent');const rc=await sent.wait();log('tx status',rc.status);

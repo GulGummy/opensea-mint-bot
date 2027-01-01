@@ -17,15 +17,14 @@ import json
 import os
 import re
 import time
-import urllib.request
 from dataclasses import dataclass
 from urllib.parse import quote
 
 from .abi import decode_address_word, decode_words, encode_call
 from .config import (ALLOWED_OPENSEA_API_KEY_ENVS, SafetyError,
-                     check_calldata_safety, resolve_public_url,
-                     validate_slug)
-from .rpc import RpcError, no_redirect_opener
+                     check_calldata_safety, validate_slug)
+from .pinned_http import pinned_request
+from .rpc import RpcError
 
 ZERO_ADDR = "0x" + "0" * 40
 
@@ -345,15 +344,16 @@ def resolve_slug(slug: str, api_key_env: str, fetcher=None,
     url = "https://api.opensea.io/api/v2/collections/%s" \
         % quote(slug, safe="-_")
     if fetcher is None:
-        resolve_public_url(url, "opensea-api")
-        opener = no_redirect_opener()
-
         def fetcher(u, key):
-            req = urllib.request.Request(
-                u, headers={"X-API-KEY": key, "Accept": "application/json",
-                            "User-Agent": "fcfs-mint-bot/1.0"})
-            with opener.open(req, timeout=15) as resp:
-                return json.loads(resp.read(1024 * 1024).decode())
+            status, _h, raw = pinned_request(
+                u, timeout=15, kind="opensea-api",
+                headers={"X-API-KEY": key, "Accept": "application/json",
+                         "User-Agent": "fcfs-mint-bot/1.0"},
+                max_bytes=1024 * 1024)
+            if status != 200:
+                raise SeaDropError(
+                    "API OpenSea membalas HTTP %d" % status)
+            return json.loads(raw.decode())
     payload = fetcher(url, api_key)
     try:
         chosen, _items = select_deployment(
