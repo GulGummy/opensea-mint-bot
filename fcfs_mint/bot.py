@@ -1,5 +1,14 @@
 """Alur utama: simulasi wajib -> pre-sign -> tunggu jam buka -> broadcast
--> pantau receipt -> speed-up kalau pending -> berhenti kalau revert."""
+-> pantau receipt -> speed-up kalau pending -> berhenti kalau revert.
+
+Wallet wajib burner khusus mint ini: transaksi terjadwal ditandatangani
+sebelum jam buka dengan nonce pending saat itu. Lock nonce per wallet
+mengkoordinasikan bot dalam proses yang sama, dan nonce dicek ulang
+tepat sebelum broadcast (berubah = simulasi ulang + sign ulang nonce
+baru, bukan broadcast membabi buta). Lock lokal tidak mengikat proses
+lain yang memakai wallet sama -- itu sebabnya burner khusus wajib.
+"""
+import threading
 import time
 
 from .config import build_generic_calldata, check_calldata_safety
@@ -13,6 +22,18 @@ from .tx import sign_eip1559, tx_hash
 
 class MintError(Exception):
     pass
+
+
+# Lock nonce per (chain, wallet) dalam proses ini: dua MintBot wallet
+# sama tidak sign/broadcast bersamaan dengan nonce yang sama.
+_NONCE_LOCKS = {}
+_NONCE_LOCKS_GUARD = threading.Lock()
+
+
+def _nonce_lock(chain_id, sender):
+    key = (chain_id, sender.lower())
+    with _NONCE_LOCKS_GUARD:
+        return _NONCE_LOCKS.setdefault(key, threading.Lock())
 
 
 def decode_revert(err: RpcError) -> str:
@@ -182,21 +203,48 @@ class MintBot:
             notify_result(cfg, result, log=self.log, poster=self.poster)
             return result
 
-        nonce = hex_to_int(self.rpc.call(
+        with _nonce_lock(cfg.chain_id, self.sender):
+            nonce = hex_to_int(self.rpc.call(
+                "eth_getTransactionCount", [self.sender, "pending"]))
+            raw = self.sign(to, data, value, nonce, gas_limit)
+            self.log("tx sudah ditandatangani (nonce %d), menunggu jam buka"
+                     % nonce)
+
+            if open_ts is not None:
+                while self.now() < open_ts:
+                    remaining = open_ts - self.now()
+                    self.sleep(min(cfg.poll_interval_seconds,
+                                   max(remaining, 0)))
+            if before_open and skip_simulation_before_open:
+                self.simulate(to, data, value)
+            if before_open:
+                # Wallet bisa saja mengirim tx lain selama menunggu:
+                # nonce lama tidak dibroadcast membabi buta.
+                raw, nonce = self._refresh_nonce(
+                    raw, to, data, value, nonce, gas_limit)
+
+            return self._broadcast_and_watch(raw, to, data, value, nonce,
+                                             gas_limit)
+
+    def _refresh_nonce(self, raw, to, data, value, nonce, gas_limit):
+        """Cek nonce pending sebelum broadcast tx terjadwal.
+
+        Sama = pakai tx pre-signed. Naik (tx lain wallet ini masuk
+        selama menunggu) = simulasi ulang + sign ulang nonce baru
+        dengan cap yang sama. Turun = RPC tidak konsisten, berhenti.
+        """
+        pending = hex_to_int(self.rpc.call(
             "eth_getTransactionCount", [self.sender, "pending"]))
-        raw = self.sign(to, data, value, nonce, gas_limit)
-        self.log("tx sudah ditandatangani (nonce %d), menunggu jam buka"
-                 % nonce)
-
-        if open_ts is not None:
-            while self.now() < open_ts:
-                remaining = open_ts - self.now()
-                self.sleep(min(cfg.poll_interval_seconds, max(remaining, 0)))
-        if before_open and skip_simulation_before_open:
-            self.simulate(to, data, value)
-
-        return self._broadcast_and_watch(raw, to, data, value, nonce,
-                                         gas_limit)
+        if pending == nonce:
+            return raw, nonce
+        if pending < nonce:
+            raise MintError(
+                "nonce pending RPC %d mundur dari nonce terjadwal %d; "
+                "berhenti, tidak broadcast" % (pending, nonce))
+        self.log("nonce berubah selama menunggu (%d -> %d); simulasi "
+                 "ulang + sign ulang" % (nonce, pending))
+        self.simulate(to, data, value)
+        return self.sign(to, data, value, pending, gas_limit), pending
 
     def _broadcast_and_watch(self, raw, to, data, value, nonce, gas_limit):
         cfg = self.cfg

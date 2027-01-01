@@ -29,6 +29,74 @@ from .rpc import RpcError, no_redirect_opener
 
 ZERO_ADDR = "0x" + "0" * 40
 
+# Nama chain API OpenSea -> chain_id untuk pencocokan deployment.
+CHAIN_ID_BY_NAME = {
+    "ethereum": 1, "optimism": 10, "polygon": 137, "base": 8453,
+    "arbitrum": 42161, "ink": 57073, "zora": 7777777, "blast": 81457,
+    "avalanche": 43114, "sepolia": 11155111, "ink-sepolia": 763373,
+}
+
+
+def select_deployment(contracts, chain="", contract="", chain_id=None):
+    """Pilih deployment koleksi secara eksplisit, tidak diam-diam [0].
+
+    Satu deployment = langsung. Banyak deployment wajib dipersempit
+    --chain/--contract/chain_id config sampai tepat satu; kalau masih
+    ambigu, error menampilkan semua pilihan chain+alamat.
+    """
+    items = []
+    for c in contracts or []:
+        if not isinstance(c, dict):
+            continue
+        addr = c.get("address") or ""
+        if not _ADDR_RE.match(addr):
+            continue
+        items.append({"address": addr,
+                      "chain": (c.get("chain") or "").lower()})
+    if not items:
+        raise SeaDropError("tidak ada deployment kontrak valid dari API")
+    chosen = items
+    if contract:
+        if not _ADDR_RE.match(contract):
+            raise SeaDropError("alamat kontrak pilihan tidak valid: %r"
+                               % contract)
+        chosen = [c for c in chosen
+                  if c["address"].lower() == contract.lower()]
+        if not chosen:
+            raise SeaDropError(
+                "kontrak pilihan %s tidak ada di deployment koleksi: %s"
+                % (contract, _deployment_list(items)))
+    want_chain = (chain or "").lower()
+    if want_chain:
+        chosen = [c for c in chosen if c["chain"] == want_chain]
+        if not chosen:
+            raise SeaDropError(
+                "chain pilihan %r tidak ada di deployment koleksi: %s"
+                % (chain, _deployment_list(items)))
+    if chain_id is not None:
+        by_id = [c for c in chosen
+                 if CHAIN_ID_BY_NAME.get(c["chain"]) == int(chain_id)]
+        # Deployment tanpa nama chain dikenal tidak bisa dicocokkan
+        # ke chain_id config: hanya lolos bila memang satu-satunya
+        # dan tidak ada pilihan lain yang cocok.
+        if by_id:
+            chosen = by_id
+        elif len(chosen) > 1 or CHAIN_ID_BY_NAME.get(chosen[0]["chain"]):
+            raise SeaDropError(
+                "tidak ada deployment untuk chain_id config %d: %s"
+                % (int(chain_id), _deployment_list(items)))
+    if len(chosen) != 1:
+        raise SeaDropError(
+            "koleksi punya %d deployment, pilih eksplisit "
+            "--chain/--contract: %s"
+            % (len(chosen), _deployment_list(chosen)))
+    return chosen[0], items
+
+
+def _deployment_list(items):
+    return "; ".join("%s %s" % (c["chain"] or "?", c["address"])
+                     for c in items)
+
 # Alamat deployment SeaDrop resmi per chain, diverifikasi dari
 # ProjectOpenSea/seadrop docs/Deployments.md (sumber resmi OpenSea).
 # Chain "Standard" memakai alamat yang sama persis; Somnia/MegaETH/
@@ -249,7 +317,8 @@ def normalize_collection_input(value: str) -> str:
     return validate_slug(text)
 
 
-def resolve_slug(slug: str, api_key_env: str, fetcher=None) -> str:
+def resolve_slug(slug: str, api_key_env: str, fetcher=None,
+                 chain_id=None, contract="") -> str:
     """Slug -> alamat kontrak NFT via OpenSea API v2 (butuh API key).
 
     Nama env dikunci daftar resmi: config jahat tidak bisa menunjuk
@@ -286,14 +355,13 @@ def resolve_slug(slug: str, api_key_env: str, fetcher=None) -> str:
             with opener.open(req, timeout=15) as resp:
                 return json.loads(resp.read(1024 * 1024).decode())
     payload = fetcher(url, api_key)
-    contracts = payload.get("contracts") or []
-    if not contracts or not contracts[0].get("address"):
-        raise SeaDropError("kontrak untuk slug %r tidak ditemukan" % slug)
-    address = contracts[0]["address"]
-    if not _ADDR_RE.match(address or ""):
-        raise SeaDropError(
-            "alamat kontrak dari API untuk slug %r tidak valid" % slug)
-    return address
+    try:
+        chosen, _items = select_deployment(
+            payload.get("contracts") or [], contract=contract,
+            chain_id=chain_id)
+    except SeaDropError as err:
+        raise SeaDropError("slug %r: %s" % (slug, err)) from err
+    return chosen["address"]
 
 
 def prepare_seadrop_mint(cfg, rpc, sender: str, log=print, fetcher=None,
@@ -301,8 +369,9 @@ def prepare_seadrop_mint(cfg, rpc, sender: str, log=print, fetcher=None,
     """Return (to, data, value_wei, open_timestamp_or_None, drop)."""
     now = time.time() if now is None else now
     require_known_seadrop_targets(cfg)
-    nft = cfg.contract or resolve_slug(cfg.collection_slug,
-                                       cfg.opensea_api_key_env, fetcher)
+    nft = cfg.contract or resolve_slug(
+        cfg.collection_slug, cfg.opensea_api_key_env, fetcher,
+        chain_id=cfg.chain_id)
     if not _ADDR_RE.match(nft or ""):
         raise SeaDropError("kontrak NFT tidak valid: %r" % nft)
     drop = get_public_drop(rpc, cfg.seadrop_contract, nft)

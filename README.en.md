@@ -217,11 +217,33 @@ python3 -m unittest discover -s tests -v
 
 Offline tests (mock RPC) cover crypto vectors, dangerous-calldata
 refusal, dry-run/revert/speed-up flows, SeaDrop allowlist detection,
-automatic fees with caps, multi-wallet, watcher, webhook, and probe.
+automatic fees with caps, multi-wallet, watcher, webhook, probe, and
+audit regressions (fail-closed leak scan, strict ABI, scheduled
+nonce, explicit deployment choice). Signer: `cd signer && npm test`.
+GitHub Actions CI runs Python unit tests, signer syntax check +
+tests, `npm audit`, and the leak scan; a failed scan fails the
+pipeline. Locally tested runtimes: Python 3.12, Node 24.
+
+Security notes: signer approvals require exact calldata (`dataPrefix`
+approvals are refused); the signer key file must be a regular,
+owner-owned file with mode exactly `600` (symlinks/loose modes fail
+closed, including on non-POSIX platforms). The pure-Python secp256k1
+signer is **not constant-time** (local timing risk; see
+`fcfs_mint/secp256k1.py`) — use a small-balance burner on a trusted
+machine, or the WalletConnect signer (ethers/native) for larger
+values. Multi-deployment collections are never picked silently:
+choose explicitly with `--chain`/`--contract`. The fake-IP range
+`198.18.0.0/15` is rejected by default; only a trusted own fake-IP
+network may set `FCFS_ALLOW_FAKE_IP_DNS=1`. DNS is checked separately
+from the actual connection, so a small TOCTOU window remains (no DNS
+pinning yet). `./scan-leak.sh` fails closed: exit 0 only when both
+the working tree and git history were actually scanned clean.
 
 ## Limitations
 
-- EVM only. ABI encoder covers common types (no tuples/structs).
+- EVM only. ABI encoder covers uint/int, address, bool, bytesN,
+  bytes, string, dynamic/fixed/nested arrays and nested tuples, with
+  strict type/value validation (e.g. bool string `"false"` refused).
 - Final speed depends on your RPC and the network, not this bot.
 - One mint transaction per wallet per run.
 

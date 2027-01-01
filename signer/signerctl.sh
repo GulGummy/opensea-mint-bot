@@ -43,8 +43,9 @@ kill_ours() { # pidfile kind: kill only a verified process, drop stale pidfile
   if is_ours "$pid" "$2"; then kill "$pid" 2>/dev/null; fi
   rm -f "$1"
 }
-# Secret files must be regular, non-symlink, owner-owned, mode 0600
-# (no group/other bits) and non-empty. Values are never printed.
+# Secret files must be regular, non-symlink, owner-owned, mode
+# exactly 0600 and non-empty (same rule as secure-file.js).
+# Values are never printed.
 check_secret_file() { # path label
   local f="$1" label="$2" mode owner
   if [ -L "$f" ] || [ ! -f "$f" ]; then
@@ -54,8 +55,8 @@ check_secret_file() { # path label
     echo "STOP $label bukan milik user ini: $f" >&2; return 1; fi
   mode="$(stat -c '%a' "$f" 2>/dev/null || stat -f '%Lp' "$f" 2>/dev/null)"
   case "$mode" in ''|*[!0-9]*) echo "STOP izin $label tidak bisa dicek: $f" >&2; return 1;; esac
-  if [ $((8#$mode & 077)) -ne 0 ]; then
-    echo "STOP $label harus chmod 600: $f" >&2; return 1; fi
+  if [ "$mode" != "600" ]; then
+    echo "STOP $label harus chmod 600 persis: $f" >&2; return 1; fi
   if [ ! -s "$f" ]; then echo "STOP $label kosong: $f" >&2; return 1; fi
 }
 hb_age() {

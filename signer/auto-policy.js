@@ -9,10 +9,17 @@
 // Anything that cannot be fully dissected returns null and falls back
 // to one-time manual approval in gate.js. Nothing here signs anything.
 const fs = require('fs'), path = require('path'), os = require('os');
+const secureFile = require('./secure-file');
 const FILE = process.env.AGENT_WALLET_AUTO_POLICY ||
   path.join(os.homedir(), '.agent-wallet', 'auto-policy.json');
-// Official OpenSea contracts (same addresses across supported chains).
-const CONDUIT = '0x00963f00d3ff000064ffcba824b800c0000000c3';
+// Official OpenSea contracts. Conduit operator verified per chain:
+// ConduitController.getConduit(standard conduit key) returns
+// 0x1E0049783F008A0085193E00003D00cd54003c71 (checked on-chain on Ink
+// 57073; same CREATE2 address documented by ProjectOpenSea/seaport
+// for Ethereum/Base). The previous 0x00963f... value was unverified
+// and is refused. Chains outside this map get no conduit auto-approval.
+const CONDUIT = '0x1e0049783f008a0085193e00003d00cd54003c71';
+const CONDUITS_BY_CHAIN = { 1: CONDUIT, 8453: CONDUIT, 57073: CONDUIT };
 const SEADROP = '0x00005ea00ac477b1030ce78506496e8c2de24bf5';
 const SEAPORT = ['0x0000000000000068f116a894984e2db1123eb395',
   '0x00000000000000adc04c56bf30ac9d3c0aaf14dc',
@@ -35,12 +42,10 @@ const isAddr = a => typeof a === 'string' && ADDR.test(a) && !eq(a, ZERO);
 const inList = (list, a) => Array.isArray(list) && list.some(x => eq(x, a));
 
 function load() {
-  let st;
-  try { st = fs.lstatSync(FILE); } catch (e) { if (e.code === 'ENOENT') return null; throw e; }
-  if (st.isSymbolicLink() || !st.isFile()) throw new Error('STOP auto-policy bukan file asli');
-  if (process.getuid && st.uid !== process.getuid()) throw new Error('STOP auto-policy bukan milik user ini');
-  if (st.mode & 0o077) throw new Error('STOP auto-policy harus chmod 600');
-  const p = JSON.parse(fs.readFileSync(FILE, 'utf8'));
+  let raw;
+  try { raw = secureFile.readPrivateFile(FILE, 'auto-policy'); }
+  catch (e) { if (e.code === 'ENOENT') return null; throw e; }
+  const p = JSON.parse(raw);
   if (!p || p.enabled !== true) return null; // default/opt-out: no auto
   return validPolicy(p) ? p : null; // malformed policy: manual approval
 }
@@ -67,11 +72,7 @@ function validPolicy(p) {
   } catch { return false; }
 }
 function save(p) {
-  const dir = path.dirname(FILE);
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const tmp = FILE + '.tmp.' + process.pid;
-  fs.writeFileSync(tmp, JSON.stringify(p, null, 2) + '\n', { mode: 0o600 });
-  fs.renameSync(tmp, FILE); fs.chmodSync(FILE, 0o600);
+  secureFile.writePrivateFileAtomic(FILE, JSON.stringify(p, null, 2) + '\n', 'auto-policy');
 }
 function caps(p, tx, chainId, origin) {
   if (origin !== p.origin || !p.chainIds.map(Number).includes(Number(chainId))) return null;
@@ -109,10 +110,11 @@ const conduitKeyOk = (p, k) => eq(k, ZERO32) || inList(p.allowedConduitKeys || [
 // setApprovalForAll(address,bool): operator must be the official
 // OpenSea conduit, approved=true, and the NFT contract (tx.to) must be
 // an allowlisted collection. Exact calldata length, zero value.
-function dissectSetApproval(p, tx, d, value) {
+function dissectSetApproval(p, tx, d, value, chainId) {
   if (value !== 0n || d.w.length !== 2 || !inList(p.collections, tx.to)) return null;
   const operator = addrAt(d.w, 0), flag = uintAt(d.w, 1);
-  if (!eq(operator, CONDUIT) || flag !== 1n) return null;
+  const conduit = CONDUITS_BY_CHAIN[Number(chainId)];
+  if (!conduit || !eq(operator, conduit) || flag !== 1n) return null;
   return 'opensea-conduit-approval';
 }
 // SeaDrop mintPublic(address nftContract,address feeRecipient,
@@ -186,7 +188,7 @@ function matchTx(tx, chainId, origin, walletAddress) {
   let kind = null;
   if (d.sel === SELECTORS.fulfillBasicOrder) kind = dissectFulfill(p, tx, d, c.value);
   else if (d.sel === SELECTORS.seadropMintPublic) kind = dissectSeaDrop(p, tx, d, walletAddress);
-  else if (d.sel === SELECTORS.setApprovalForAll) kind = dissectSetApproval(p, tx, d, c.value);
+  else if (d.sel === SELECTORS.setApprovalForAll) kind = dissectSetApproval(p, tx, d, c.value, chainId);
   if (!kind) return null;
   return { auto: true, kind, ap: { origin, chainId: Number(chainId), autoPolicy: true },
     value: c.value, maxGas: BigInt(p.maxGas), maxFeePerGas: BigInt(p.maxFeePerGasWei),
@@ -262,12 +264,12 @@ if (require.main === module) {
     const p = load();
     console.log(p ? JSON.stringify(p, null, 2) : 'auto-policy tidak aktif (default mati / belum opt-in)');
   } else if (cmd === 'off') {
-    let p; try { p = JSON.parse(fs.readFileSync(FILE, 'utf8')); } catch { p = JSON.parse(JSON.stringify(DEFAULT)); }
+    let p; try { p = JSON.parse(secureFile.readPrivateFile(FILE, 'auto-policy')); } catch { p = JSON.parse(JSON.stringify(DEFAULT)); }
     p.enabled = false; save(p); console.log('auto-policy mati');
   } else {
     console.log('pakai: node auto-policy.js set --enable --collection 0x... | show | off');
     process.exit(1);
   }
 }
-module.exports = { FILE, DEFAULT, SELECTORS, CONDUIT, SEADROP, SEAPORT,
+module.exports = { FILE, DEFAULT, SELECTORS, CONDUIT, CONDUITS_BY_CHAIN, SEADROP, SEAPORT,
   OPENSEA_FEE_RECIPIENT, load, save, validPolicy, matchTx, matchTyped };
