@@ -359,3 +359,88 @@ test('pinned-rpc: provider ethers memakai getUrlFunc pinned (mock login/tx)', as
   await assert.rejects(bad.send('eth_sendRawTransaction', ['0x00']),
     /non-publik/);
 });
+
+test('integrasi RPC signer: mock testnet Sepolia read-only via pinned', async () => {
+  // Mock jaringan uji (Sepolia 11155111): server JSON-RPC palsu di
+  // balik transport pinned. Read-only saja: tidak ada key asli,
+  // tidak ada eth_sendRawTransaction yang boleh terkirim.
+  const SEPOLIA = 11155111;
+  const results = {
+    eth_chainId: '0xaa36a7',
+    eth_blockNumber: '0x123456',
+    eth_getCode: '0x60006000',
+    eth_call: '0x' + '0'.repeat(63) + '1',
+    eth_estimateGas: '0x5208',
+    eth_gasPrice: '0x3b9aca00',
+  };
+  const seen = [];
+  const httpsRequest = (opts, cb) => {
+    const req = new EventEmitter();
+    let body = '';
+    req.write = b => { body += Buffer.from(b).toString(); };
+    req.end = chunk => {
+      if (chunk) body += Buffer.from(chunk).toString();
+      const call = JSON.parse(body);
+      seen.push(call.method);
+      assert.notEqual(call.method, 'eth_sendRawTransaction');
+      const res = new EventEmitter();
+      res.statusCode = 200; res.statusMessage = 'OK';
+      res.headers = { 'content-type': 'application/json' };
+      res.resume = () => {};
+      res.setEncoding = () => {};
+      cb(res);
+      res.emit('data', Buffer.from(JSON.stringify({
+        jsonrpc: '2.0', id: call.id,
+        result: results[call.method] ?? null })));
+      res.emit('end');
+    };
+    req.destroy = e => req.emit('error', e);
+    return req;
+  };
+  const deps = {
+    lookupAll: async () => [{ address: '93.184.216.34', family: 4 }],
+    httpsRequest,
+  };
+  // verifyRpcChainId menerima chain testnet yang benar...
+  assert.equal(await validate.verifyRpcChainId(
+    'https://rpc.sepolia.example', SEPOLIA, 1000, deps), true);
+  // ...dan menolak RPC yang menjawab chain lain.
+  await assert.rejects(validate.verifyRpcChainId(
+    'https://rpc.sepolia.example', 8453, 1000, deps), /tidak cocok/);
+  // Provider pinned membaca state testnet read-only berurutan,
+  // resolve DNS sekali (pin cache), tanpa transaksi.
+  class FetchRequest {
+    constructor(url) { this.url = url; this.method = 'POST';
+      this.headers = {}; this.body = null; }
+  }
+  class FetchResponse {
+    constructor(statusCode, statusMessage, headers, body, request) {
+      Object.assign(this, { statusCode, statusMessage, headers,
+        body, request });
+    }
+  }
+  class JsonRpcProvider {
+    constructor(req, chainId, opts) {
+      this.req = req; this.chainId = chainId; this.opts = opts;
+    }
+    async send(method, params) {
+      this.req.body = JSON.stringify(
+        { jsonrpc: '2.0', id: 1, method, params });
+      const res = await this.req.getUrlFunc(this.req);
+      return JSON.parse(res.body.toString()).result;
+    }
+  }
+  const provider = pinnedRpc.createPinnedProvider(
+    { FetchRequest, FetchResponse, JsonRpcProvider },
+    'https://rpc.sepolia.example', SEPOLIA, deps);
+  assert.equal(await provider.send('eth_chainId', []), '0xaa36a7');
+  assert.equal(await provider.send('eth_blockNumber', []), '0x123456');
+  assert.equal(await provider.send('eth_getCode',
+    ['0x' + '11'.repeat(20), 'latest']), '0x60006000');
+  assert.equal(await provider.send('eth_call',
+    [{ to: '0x' + '11'.repeat(20), data: '0x' }, 'latest']),
+    '0x' + '0'.repeat(63) + '1');
+  assert.equal(await provider.send('eth_estimateGas',
+    [{ to: '0x' + '11'.repeat(20) }]), '0x5208');
+  assert.ok(!seen.includes('eth_sendRawTransaction'));
+});

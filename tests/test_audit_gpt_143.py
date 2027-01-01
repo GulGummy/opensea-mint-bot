@@ -1,0 +1,114 @@
+"""Regresi audit GPT 1.4.3: tes CI, fixture secret, checksum.
+
+Fixture secret PALSU dibangun dinamis (konkatenasi) supaya file tes
+ini sendiri tidak memicu scanner repo. Secret palsu tidak pernah
+boleh tercetak di output scanner mana pun.
+"""
+import hashlib
+import os
+import pathlib
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+# Token palsu format GitHub; dibangun dinamis, bukan literal utuh.
+FAKE = "gh" + "p_" + hashlib.sha256(b"fixture-palsu").hexdigest()[:40]
+
+
+def run(cmd, cwd, env=None):
+    e = dict(os.environ)
+    if env:
+        e.update(env)
+    return subprocess.run(cmd, cwd=cwd, env=e, shell=True,
+                          capture_output=True, text=True, timeout=120)
+
+
+class CiStructure(unittest.TestCase):
+    def test_ci_yaml_structure_and_checksum_order(self):
+        wf = (ROOT / ".github/workflows/ci.yml").read_text()
+        lines = [ln.rstrip() for ln in wf.splitlines()]
+        for line in ("name: CI", "on:", "  push:", "  pull_request:",
+                     "permissions:", "  contents: read", "jobs:",
+                     "  test:", "    runs-on: ubuntu-latest",
+                     "    steps:"):
+            self.assertIn(line, lines)
+        # Checksum resmi gitleaks 8.28.0 terpin dan diverifikasi
+        # SEBELUM tar diekstrak/dijalankan.
+        self.assertIn("a65b5253807a68ac0cafa4414031fd740aeb55f54fb7e55"
+                      "f386acb52e6a840eb", wf)
+        self.assertLess(wf.index("sha256sum -c"),
+                        wf.index("tar -xzf"))
+        # Gitleaks terpasang sebelum tes Python supaya fixture
+        # scanner independen benar-benar jalan di CI, bukan skip.
+        self.assertLess(wf.index("Install gitleaks"),
+                        wf.index("Tes Python"))
+        # Native ECDSA + gitleaks wajib di CI: skip = gagal.
+        self.assertIn('FCFS_REQUIRE_NATIVE_ECDSA: "1"', wf)
+        self.assertIn('FCFS_REQUIRE_GITLEAKS: "1"', wf)
+        for needle in ("actions/checkout@v4", "fetch-depth: 0",
+                       "setup-python@v5", "setup-node@v4",
+                       "pip install -r requirements.txt",
+                       "unittest discover", "npm ci", "npm test",
+                       "npm audit", "scan-leak.sh",
+                       "scan-secrets-independent.sh"):
+            self.assertIn(needle, wf)
+
+
+class SecretFixture(unittest.TestCase):
+    """Scanner wajib MENANGKAP secret palsu, tanpa mencetaknya."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="fcfs-fixture-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        for name in ("scan-leak.sh", "scan-secrets-independent.sh",
+                     ".gitleaks.toml"):
+            shutil.copy(ROOT / name, pathlib.Path(self.tmp) / name)
+        run("git init -q && git config user.email t@example.invalid "
+            "&& git config user.name fixture "
+            "&& echo bersih > README.txt && git add -A "
+            "&& git commit -qm awal", self.tmp)
+
+    def assert_caught(self, proc, label):
+        out = proc.stdout + proc.stderr
+        self.assertEqual(proc.returncode, 1,
+                         f"{label}: rc={proc.returncode} out={out}")
+        self.assertNotIn(FAKE, out,
+                         f"{label}: secret palsu tercetak ke log!")
+
+    def test_scan_leak_working_tree_and_history(self):
+        # 1) Working tree untracked berisi secret palsu.
+        pathlib.Path(self.tmp, "fixture.txt").write_text(
+            "token = " + FAKE + "\n")
+        self.assert_caught(run("./scan-leak.sh", self.tmp),
+                           "scan-leak working tree")
+        # 2) Secret masuk riwayat lalu file dihapus: tetap ketahuan.
+        run("git add fixture.txt && git commit -qm fixture "
+            "&& git rm -q fixture.txt && git commit -qm hapus",
+            self.tmp)
+        self.assert_caught(run("./scan-leak.sh", self.tmp),
+                           "scan-leak riwayat")
+
+    def test_independent_scanner_working_tree_and_history(self):
+        if not shutil.which("gitleaks"):
+            if os.environ.get("FCFS_REQUIRE_GITLEAKS") == "1" or \
+                    os.environ.get("CI") == "true":
+                self.fail("gitleaks wajib terpasang di CI "
+                          "(fixture scanner tidak boleh skip)")
+            self.skipTest("gitleaks tidak terpasang di mesin ini")
+        pathlib.Path(self.tmp, "fixture.txt").write_text(
+            "token = " + FAKE + "\n")
+        self.assert_caught(
+            run("./scan-secrets-independent.sh", self.tmp),
+            "gitleaks working tree")
+        run("git add fixture.txt && git commit -qm fixture "
+            "&& git rm -q fixture.txt && git commit -qm hapus",
+            self.tmp)
+        self.assert_caught(
+            run("./scan-secrets-independent.sh", self.tmp),
+            "gitleaks riwayat")
+
+
+if __name__ == "__main__":
+    unittest.main()
