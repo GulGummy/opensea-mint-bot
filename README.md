@@ -384,6 +384,53 @@ Default semua dry-run: tanpa `--broadcast --yes` / `--post --yes`
 tidak ada transaksi/listing sungguhan, dan tanda tangan dry-run tidak
 dicetak.
 
+## NFT Radar (pantau drop + auto-mint di bawah cap)
+
+Radar jalan sendiri tanpa agen AI/token Muse. Ia memantau Drops API
+resmi OpenSea (`featured`, `upcoming`, `recently_minted`; API key dari
+env `OPENSEA_API_KEY` atau file API key izin 600), membaca detail,
+koleksi, dan stats, lalu memverifikasi ulang public drop on-chain di
+SeaDrop resmi per chain. Kandidat wajib stage `public_sale`, supply
+kecil, sisa cukup, momentum holder/mint naik antar-poll (drop
+`featured` yang mau buka boleh disiapkan bila
+`allow_featured_upcoming: true`), dan lolos anti-copycat (disabled/
+nsfw/spam, nama duplikat beda kontrak, klaim official tanpa
+verifikasi, kontrak API tidak cocok, dan tanpa tautan sosial/project
+untuk koleksi belum terverifikasi ditolak).
+
+Salin `config.radar.example.json` ke file config sendiri di luar repo.
+Isi sendiri terutama `native_usd_prices` per chain (harga native token
+dalam USD, perbarui berkala; chain tanpa harga tidak akan auto-mint),
+`key_file` wallet burner izin 600, dan batas harian. Cap bawaan
+contoh adalah **total harga mint + gas terburuk <= $3 per transaksi**
+(`max_total_usd`), ditegakkan lewat cap value + cap total fee bot.
+Auto-mint mati secara bawaan: mint sungguhan butuh `auto_mint: true`
+di config DAN `--broadcast --yes` di CLI sekaligus.
+
+```bash
+# satu ronde laporan/dry-run
+python3 -m fcfs_mint.radar --config <config-radar.json> --once --dry-run --verbose
+# jalan terus dengan auto-mint di bawah cap
+python3 -m fcfs_mint.radar --config <config-radar.json> --broadcast --yes
+```
+
+State persisten (`state_file`, izin 600) menyimpan snapshot momentum,
+klaim sebelum broadcast, hasil mint, dan budget harian; lock proses
+mencegah dua radar mint dobel. Klaim basi sesudah restart yang hasil
+tx-nya tidak diketahui ditandai `unknown` dan tidak dicoba ulang
+otomatis. Log/webhook hanya melaporkan hasil mint (sukses/gagal/
+unknown), bukan spam kandidat; `--verbose` menampilkan alasan skip.
+
+Hidup lagi setelah restart memakai template systemd user di
+`deploy/systemd/fcfs-nft-radar.service` (watchdog `sd_notify`,
+`Restart=on-failure`). Template itu **tidak dipasang otomatis**:
+salin config ke `~/.config/fcfs-nft-radar/config.radar.json`, env dari
+`deploy/systemd/env.example` ke `~/.config/fcfs-nft-radar/env`
+(chmod 600), sesuaikan path repo, lalu pasang sendiri dengan
+`systemctl --user enable --now fcfs-nft-radar` sesudah dry-run bersih.
+Untuk hidup sesudah reboot tanpa login, operator bisa mengaktifkan
+linger user-nya sendiri (`loginctl enable-linger <user>`).
+
 ## Signer WalletConnect (opsional)
 
 Folder `signer/` berisi signer WalletConnect untuk menyetujui login /

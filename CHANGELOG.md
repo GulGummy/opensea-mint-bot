@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.5.0 — 2027-01-01
+
+- NFT Radar OpenSea (`python3 -m fcfs_mint.radar`): jalan sendiri
+  tanpa agen AI, memantau Drops API resmi featured/upcoming/
+  recently_minted, filter public_sale, supply kecil, momentum
+  holder/mint naik, anti-copycat, SeaDrop resmi terverifikasi
+  on-chain, auto-mint wallet burner hanya bila config
+  `auto_mint: true` + CLI `--broadcast --yes`, total mint+gas
+  terburuk di bawah cap USD config (contoh $3), budget harian,
+  state persisten + lock anti dobel/restart, log/webhook hasil saja.
+- Template systemd user + watchdog/restart di `deploy/systemd/`
+  (tidak dipasang otomatis; operator memasang sendiri sesudah
+  dry-run bersih).
+- Tes offline mock API/RPC untuk momentum, copycat, cap total,
+  dry-run, upcoming, state restart anti dobel, klaim basi, webhook.
+
 ## 1.4.7 — 2027-01-01
 
 - Audit integrasi mock/testnet (RPC/DNS/chain, signer, mint,

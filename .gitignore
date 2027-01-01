@@ -1,5 +1,8 @@
 # Config lokal (buat sendiri dari *.example.json; jangan commit)
 config.json
+config.radar.json
+radar-state.json
+radar-state.json.lock
 
 # Rahasia: env, key, secret, token, credentials
 .env*

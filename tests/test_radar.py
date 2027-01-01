@@ -1,0 +1,278 @@
+"""Tes NFT Radar offline: mock OpenSea API + mock RPC, tanpa mint nyata."""
+import json
+import os
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+
+from fcfs_mint.abi import selector
+from fcfs_mint.radar import (NftRadar, RadarConfig, RadarError,
+                             RadarState, load_radar_config)
+from test_all import MockRpc, NFT, word
+
+NOW = 1_800_000_000
+
+
+class RadarRpc(MockRpc):
+    def __init__(self, public_drop, minted=0):
+        super().__init__(public_drop=public_drop)
+        self.minted = minted
+
+    def call(self, method, params=None):
+        params = params or []
+        if method == "eth_getBalance":
+            return hex(10 ** 18)
+        if method == "eth_call" and params[0]["data"].startswith(
+                "0x" + selector("getMintStats(address,address)").hex()):
+            total = self.public_drop[0] and 100 or 100
+            return "0x" + b"".join(
+                word(x) for x in (self.minted, total, 1000)).hex()
+        return super().call(method, params)
+
+
+class FakeApi:
+    def __init__(self, rows=None):
+        self.supply = 100
+        self.owners = 50
+        self.sales = 20
+        self.start = NOW - 3600
+        self.price = 0
+        self.rows = rows
+        self.calls = []
+
+    def drops(self, drop_type, chains, limit, cursor=""):
+        self.calls.append(("drops", drop_type))
+        if self.rows is not None:
+            return {"drops": self.rows if drop_type == "featured"
+                    else []}
+        return {"drops": [{"collection_slug": "contoh-drop",
+                           "chain": "ethereum"}]
+                if drop_type in ("featured", "recently_minted") else []}
+
+    def drop(self, slug):
+        self.calls.append(("drop", slug))
+        return {
+            "collection_slug": slug, "collection_name": "Contoh Drop",
+            "chain": "ethereum", "contract_address": NFT,
+            "total_supply": str(self.supply), "max_supply": "1000",
+            "stages": [{
+                "stage_type": "public_sale", "label": "Public",
+                "price": str(self.price),
+                "price_currency_address": "0x" + "0" * 40,
+                "start_time": self.start, "end_time": NOW + 86400,
+                "max_per_wallet": "5",
+            }],
+        }
+
+    def collection(self, slug):
+        self.calls.append(("collection", slug))
+        return {
+            "collection": slug, "name": "Contoh Drop",
+            "owner": "0x" + "22" * 20,
+            "twitter_username": "contoh",
+            "contracts": [{"address": NFT, "chain": "ethereum"}],
+            "total_supply": self.supply,
+        }
+
+    def stats(self, slug):
+        self.calls.append(("stats", slug))
+        return {"total": {"num_owners": self.owners,
+                          "sales": self.sales, "floor_price": 0.01},
+                "intervals": [{"sales": 5}]}
+
+
+def radar_cfg(state_file, **kw):
+    base = dict(
+        chains=["ethereum"], poll_interval_seconds=5,
+        api_delay_seconds=0, quantity=1, max_total_usd="3",
+        native_usd_prices={"ethereum": "3000"},
+        gas_limit=90000, auto_mint=True,
+        state_file=state_file, max_mints_per_day=3,
+        max_daily_usd="9")
+    base.update(kw)
+    return RadarConfig(**base).validate()
+
+
+class RadarFlow(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.state_file = os.path.join(self.tmp.name, "state.json")
+        self.now = [float(NOW)]
+        self.api = FakeApi()
+        self.rpc = RadarRpc((0, NOW - 3600, NOW + 86400, 5, 1000, 1))
+        self.logs = []
+        self.webhooks = []
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def make(self, broadcast=True, dry_run=False, cfg=None):
+        return NftRadar(
+            cfg or radar_cfg(self.state_file), self.api,
+            rpc_factory=lambda chain: self.rpc, private_key=1,
+            log=self.logs.append, now=lambda: self.now[0],
+            sleep=lambda s: self.now.__setitem__(0, self.now[0] + s),
+            poster=lambda u, b: self.webhooks.append(
+                (u, json.loads(b))) or 200,
+            broadcast=broadcast, dry_run=dry_run, verbose=True)
+
+    def run_radar(self, radar, rounds=1):
+        radar.state.acquire_lock()
+        try:
+            radar.state.load()
+            out = None
+            for _ in range(rounds):
+                out = radar.poll_once()
+            return out
+        finally:
+            radar.state.release_lock()
+
+    def test_momentum_then_auto_mint_under_cap_and_no_double(self):
+        radar = self.make()
+        first = self.run_radar(radar)
+        # Snapshot pertama + velocity/sales cukup: boleh mint.
+        self.assertEqual(first["results"][0]["status"], "success")
+        self.assertEqual(len(self.rpc.sent), 1)
+        with open(self.state_file) as fh:
+            state = json.load(fh)
+        record = list(state["drops"].values())[0]
+        self.assertEqual(record["status"], "minted")
+        self.assertTrue(record["tx_hash"])
+        self.assertEqual(oct(os.stat(self.state_file).st_mode)[-3:],
+                         "600")
+        # Restart + momentum naik lagi: state mencegah mint dobel.
+        self.api.supply = 130
+        self.api.owners = 65
+        self.now[0] += 3600
+        second = self.run_radar(self.make())
+        self.assertEqual(second["results"][0]["status"],
+                         "skipped-minted")
+        self.assertEqual(len(self.rpc.sent), 1)
+
+    def test_first_snapshot_without_momentum_waits(self):
+        self.api.start = NOW - 86400
+        self.rpc.public_drop = (0, NOW - 86400, NOW + 86400, 5, 1000, 1)
+        self.api.sales = 0
+        radar = self.make()
+        # interval sales dari stats tetap 5; turunkan lewat monkeypatch
+        orig = self.api.stats
+        self.api.stats = lambda slug: {
+            "total": {"num_owners": self.api.owners, "sales": 0},
+            "intervals": [{"sales": 0}]}
+        out = self.run_radar(radar)
+        self.assertEqual(out["candidates"], [])
+        self.assertEqual(self.rpc.sent, [])
+        self.api.stats = orig
+        self.api.supply = 110
+        self.api.owners = 55
+        self.now[0] += 3600
+        out = self.run_radar(self.make())
+        self.assertEqual(out["results"][0]["status"], "success")
+
+    def test_dry_run_never_broadcasts(self):
+        out = self.run_radar(self.make(broadcast=False, dry_run=True))
+        self.assertEqual(out["results"][0]["status"], "dry-run")
+        self.assertEqual(self.rpc.sent, [])
+        with open(self.state_file) as fh:
+            state = json.load(fh)
+        self.assertNotIn("status", list(state["drops"].values())[0])
+
+    def test_total_cap_blocks_expensive_gas(self):
+        self.api.price = 900_000_000_000_000  # $2.70, ruang gas $0.30
+        self.rpc.public_drop = (self.api.price, NOW - 3600,
+                                NOW + 86400, 5, 1000, 1)
+        out = self.run_radar(self.make())
+        self.assertEqual(out["results"][0]["status"], "skipped")
+        self.assertEqual(self.rpc.sent, [])
+
+    def test_missing_native_price_fails_closed(self):
+        cfg = radar_cfg(self.state_file, native_usd_prices={})
+        out = self.run_radar(self.make(cfg=cfg))
+        self.assertEqual(out["results"][0]["status"], "skipped")
+        self.assertIn("harga native", out["results"][0]["error"])
+        self.assertEqual(self.rpc.sent, [])
+
+    def test_copycat_duplicate_name_rejected(self):
+        rows = [{"collection_slug": "contoh-drop"},
+                {"collection_slug": "contoh-drop-2"}]
+        self.api.rows = rows
+        orig_collection = self.api.collection
+
+        def collection(slug):
+            data = orig_collection(slug)
+            if slug.endswith("-2"):
+                data["contracts"] = [{"address": "0x" + "33" * 20,
+                                      "chain": "ethereum"}]
+            return data
+        self.api.collection = collection
+        out = self.run_radar(self.make())
+        self.assertEqual(out["candidates"], [])
+        self.assertEqual(self.rpc.sent, [])
+
+    def test_upcoming_featured_waits_until_open(self):
+        self.api.start = NOW + 600
+        self.api.supply = 0
+        self.api.owners = 0
+        self.rpc.public_drop = (0, NOW + 600, NOW + 86400, 5, 1000, 1)
+        out = self.run_radar(self.make())
+        self.assertEqual(out["results"][0]["status"], "success")
+        self.assertGreaterEqual(self.now[0], NOW + 600)
+        self.assertEqual(len(self.rpc.sent), 1)
+
+    def test_stale_claim_unknown_not_retried(self):
+        state = RadarState(self.state_file)
+        state.data["drops"]["ethereum:%s:contoh-drop" % NFT.lower()] = {
+            "status": "claimed", "claimed_at": NOW - 7200,
+            "slug": "contoh-drop", "chain": "ethereum",
+            "contract": NFT, "wallet": "0x" + "44" * 20}
+        state.save()
+        radar = self.make()
+        radar.state = state
+        self.run_radar(radar)
+        with open(self.state_file) as fh:
+            saved = json.load(fh)
+        self.assertEqual(saved["drops"]["ethereum:%s:contoh-drop" % NFT.lower()]["status"], "unknown")
+        self.assertEqual(self.rpc.sent, [])
+
+    def test_webhook_only_result(self):
+        cfg = radar_cfg(self.state_file,
+                        webhook_url="https://hooks.example/radar")
+        self.run_radar(self.make(cfg=cfg))
+        self.assertEqual(len(self.webhooks), 1)
+        payload = self.webhooks[0][1]
+        self.assertEqual(payload["status"], "success")
+        self.assertNotIn("private", json.dumps(payload).lower())
+
+
+class RadarConfigTests(unittest.TestCase):
+    def test_example_config_cap_three_auto_off(self):
+        root = os.path.join(os.path.dirname(__file__), "..")
+        cfg = load_radar_config(os.path.join(
+            root, "config.radar.example.json"))
+        self.assertEqual(str(cfg.cap_usd), "3")
+        self.assertFalse(cfg.auto_mint)
+        self.assertEqual(cfg.native_usd_prices, {})
+
+    def test_env_names_locked(self):
+        with self.assertRaises(Exception):
+            RadarConfig(opensea_api_key_env="FCFS_PRIVATE_KEY").validate()
+        with self.assertRaises(Exception):
+            RadarConfig(webhook_url_env="FCFS_PRIVATE_KEY").validate()
+
+    def test_systemd_template_watchdog_restart_no_install(self):
+        root = os.path.join(os.path.dirname(__file__), "..")
+        with open(os.path.join(
+                root, "deploy", "systemd",
+                "fcfs-nft-radar.service")) as fh:
+            text = fh.read()
+        self.assertIn("Type=notify", text)
+        self.assertIn("WatchdogSec=", text)
+        self.assertIn("Restart=on-failure", text)
+        self.assertIn("fcfs_mint.radar", text)
+        self.assertNotIn("systemctl", text)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,36 @@
+[Unit]
+Description=NFT Radar OpenSea (fcfs-mint-bot)
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=600
+StartLimitBurst=5
+
+[Service]
+Type=notify
+NotifyAccess=main
+WatchdogSec=180
+# Ganti %h/opensea-mint-bot bila repo di-clone di tempat lain.
+WorkingDirectory=%h/opensea-mint-bot
+# File env di luar repo, izin 600. Isi OPENSEA_API_KEY dan,
+# bila dipakai, FCFS_WEBHOOK_URL. Private key lebih aman lewat
+# key_file izin 600 di config radar, bukan env.
+Environment=PYTHONDONTWRITEBYTECODE=1
+EnvironmentFile=%h/.config/fcfs-nft-radar/env
+# Auto-mint hanya jalan bila config.radar.json auto_mint=true DAN
+# flag --broadcast --yes ini ada. Hapus kedua flag untuk mode
+# laporan/dry-run saja.
+ExecStart=/usr/bin/python3 -m fcfs_mint.radar --config %h/.config/fcfs-nft-radar/config.radar.json --broadcast --yes
+Restart=on-failure
+RestartSec=30
+TimeoutStopSec=30
+KillSignal=SIGTERM
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+# State/log radar ditulis ke folder ini saja.
+ReadWritePaths=%h/.fcfs-mint-bot
+UMask=0077
+
+[Install]
+WantedBy=default.target

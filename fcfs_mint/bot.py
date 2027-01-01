@@ -348,14 +348,15 @@ class MintBot:
                                 "tx lama mungkin sudah mined/diganti "
                                 "proses lain. Berhenti, cek manual tx "
                                 "%s, tidak mint ulang membabi buta"
-                                % (nonce, current_hash)) from err
+                                % (nonce, current_hash),
+                                kind="unknown") from err
                         raise
                 pending_since = self.now()
                 self.log("pending terlalu lama, speed-up #%d: %s"
                          % (attempts, current_hash))
             self.sleep(cfg.poll_interval_seconds)
         raise MintError("receipt tidak muncul sampai timeout; cek manual "
-                        "tx %s" % current_hash)
+                        "tx %s" % current_hash, kind="unknown")
 
     def _send(self, raw: bytes) -> str:
         try:
@@ -379,15 +380,17 @@ class MintBot:
                 not sent_hash.startswith("0x"):
             raise MintError(
                 "RPC broadcast tidak mengembalikan tx hash valid; "
-                "cek manual hash lokal %s" % tx_hash(raw))
+                "cek manual hash lokal %s" % tx_hash(raw),
+                kind="unknown")
         try:
             int(sent_hash[2:], 16)
         except ValueError as err:
             raise MintError(
                 "RPC broadcast tx hash bukan hex; cek manual hash "
-                "lokal %s" % tx_hash(raw)) from err
+                "lokal %s" % tx_hash(raw), kind="unknown") from err
         if sent_hash.lower() != tx_hash(raw).lower():
             raise MintError(
                 "RPC broadcast hash %s tidak cocok hash lokal %s; "
-                "berhenti cek manual" % (sent_hash, tx_hash(raw)))
+                "berhenti cek manual" % (sent_hash, tx_hash(raw)),
+                kind="unknown")
         return sent_hash

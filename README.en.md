@@ -197,6 +197,51 @@ duration before `--post` — a posted listing can be bought instantly.
 Result logs (`*.jsonl`) contain wallet addresses and transaction
 history; they are gitignored — do not commit or share them.
 
+## NFT Radar (drop discovery + capped auto-mint)
+
+The radar runs on its own without an AI agent/Muse token. It polls
+the official OpenSea Drops API (`featured`, `upcoming`,
+`recently_minted`; API key from `OPENSEA_API_KEY` env or a `600` API
+key file), reads drop detail, collection, and stats, then re-verifies
+the public drop on-chain against the official SeaDrop for that chain.
+Candidates must have a `public_sale` stage, small supply, enough
+remaining, rising holder/mint momentum across polls (a `featured`
+upcoming drop may be prepared when `allow_featured_upcoming: true`),
+and pass anti-copycat checks (disabled/nsfw/spam, duplicate names on
+different contracts, unverified "official" claims, API contract
+mismatch, and no social/project link for unverified collections are
+rejected).
+
+Copy `config.radar.example.json` to your own config outside the repo.
+Fill in `native_usd_prices` per chain yourself (native token USD
+price, refreshed regularly; a chain without a price never auto-mints),
+a `600` burner `key_file`, and daily limits. The example cap is
+**worst-case mint price + gas <= $3 per transaction**
+(`max_total_usd`), enforced through the bot value cap + total-fee cap.
+Auto-mint is off by default: real minting needs `auto_mint: true` in
+config AND `--broadcast --yes` on the CLI together.
+
+```bash
+python3 -m fcfs_mint.radar --config <radar-config.json> --once --dry-run --verbose
+python3 -m fcfs_mint.radar --config <radar-config.json> --broadcast --yes
+```
+
+Persistent state (`state_file`, mode `600`) stores momentum snapshots,
+pre-broadcast claims, mint results, and the daily budget; a process
+lock prevents two radars double-minting. A stale claim after restart
+with unknown tx outcome is marked `unknown` and never auto-retried.
+Log/webhook report mint results only; `--verbose` shows skip reasons.
+
+Restart survival uses the systemd user template in
+`deploy/systemd/fcfs-nft-radar.service` (`sd_notify` watchdog,
+`Restart=on-failure`). It is **not installed automatically**: copy the
+config to `~/.config/fcfs-nft-radar/config.radar.json`, the env from
+`deploy/systemd/env.example` to `~/.config/fcfs-nft-radar/env`
+(`chmod 600`), adjust the repo path, then install it yourself with
+`systemctl --user enable --now fcfs-nft-radar` after a clean dry-run.
+For boot without login, the operator may enable user lingering
+(`loginctl enable-linger <user>`).
+
 ## WalletConnect signer (optional)
 
 `signer/` contains a WalletConnect signer for approving logins /
